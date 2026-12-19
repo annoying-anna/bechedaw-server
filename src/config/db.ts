@@ -1,6 +1,7 @@
 import { Collection, Db, MongoClient } from "mongodb";
 import type { ICategory } from "../modules/categories/categories.interface";
 import type { IListing } from "../modules/listings/listings.interface";
+import type { INotification } from "../modules/notifications/notifications.interface";
 import type { IOrder } from "../modules/orders/orders.interface";
 import type { IPayment } from "../modules/payments/payments.interface";
 import type { IReview } from "../modules/reviews/reviews.interface";
@@ -65,6 +66,12 @@ export const ensureIndexes = async (db: Db): Promise<void> => {
       { name: "seller_applications_user_status" }
     ),
     db.collection("sellerApplications").createIndex({ status: 1, createdAt: -1 }, { name: "seller_applications_status_created" }),
+
+    // notifications
+    db.collection("notifications").createIndex(
+      { userId: 1, isRead: 1, createdAt: -1 },
+      { name: "notifications_user_read_created" }
+    ),
   ]);
 
   console.log("[db] MongoDB indexes ensured.");
@@ -135,6 +142,9 @@ export const getReviewsCollection = (): Collection<IReview> =>
 export const getSellerApplicationsCollection = (): Collection<ISellerApplication> =>
   getDB().collection<ISellerApplication>("sellerApplications");
 
+export const getNotificationsCollection = (): Collection<INotification> =>
+  getDB().collection<INotification>("notifications");
+
 export const collections = {
   get users() {
     return getUsersCollection();
@@ -156,5 +166,8 @@ export const collections = {
   },
   get sellerApplications() {
     return getSellerApplicationsCollection();
+  },
+  get notifications() {
+    return getNotificationsCollection();
   },
 };

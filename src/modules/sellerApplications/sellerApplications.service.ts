@@ -4,6 +4,7 @@ import {
   getUsersCollection,
 } from "../../config";
 import { ApiError, buildIdOrConditions, toObjectId } from "../../utils";
+import { notificationsService } from "../notifications/notifications.service";
 import type {
   ISellerApplication,
   SellerApplicationStatus,
@@ -123,6 +124,23 @@ const reviewApplication = async (
         $set: updateFields,
       });
     }
+
+    await notificationsService.createNotification({
+      userId: applicantId,
+      type: decision === "approved" ? "seller_approved" : "seller_rejected",
+      title:
+        decision === "approved"
+          ? "Seller Application Approved"
+          : "Seller Application Rejected",
+      message:
+        decision === "approved"
+          ? `Congratulations! "${application.businessName}" is now an approved seller account.`
+          : `Your seller application for "${application.businessName}" was rejected. You can update your details and reapply.`,
+      link:
+        decision === "approved"
+          ? "/dashboard/seller"
+          : "/dashboard/user/become-seller",
+    });
   }
 
   return updatedApplication;
