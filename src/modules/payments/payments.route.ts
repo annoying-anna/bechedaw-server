@@ -1,5 +1,9 @@
 import { Router } from "express";
-import { requireRole, verifyAuth } from "../../middlewares";
+import {
+  requireApprovedSeller,
+  requireRole,
+  verifyAuth,
+} from "../../middlewares";
 import { paymentsController } from "./payments.controller";
 
 const router = Router();
@@ -14,6 +18,12 @@ router.post(
 );
 router.post("/verify", verifyAuth, paymentsController.verifyPayment);
 router.get("/my-payments", verifyAuth, paymentsController.getMyPayments);
+router.get(
+  "/my-sales",
+  verifyAuth,
+  requireApprovedSeller,
+  paymentsController.getMySalesPayments
+);
 router.get(
   "/admin/all",
   verifyAuth,

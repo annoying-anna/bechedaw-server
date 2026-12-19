@@ -7,6 +7,7 @@ import {
   getPaymentsCollection,
 } from "../../config";
 import { getStripe } from "../../lib/stripe";
+import { notificationsService } from "../notifications/notifications.service";
 import type { IAuthUser } from "../users/users.interface";
 import { ApiError, toObjectId } from "../../utils";
 import type { IPayment, PaymentStatus } from "./payments.interface";
@@ -83,12 +84,8 @@ const createCheckoutSession = async (orderId: string, buyerId: string) => {
       sellerId: String(order.sellerId),
       listingId: String(order.listingId),
     },
-    success_url: `${env.CLIENT_URL}/dashboard/user/orders/${String(
-      order._id
-    )}?payment=success&session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${env.CLIENT_URL}/dashboard/user/orders/${String(
-      order._id
-    )}?payment=cancelled`,
+    success_url: `${env.CLIENT_URL}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${env.CLIENT_URL}/payment/cancel?orderId=${String(order._id)}`,
   });
 
   return {
@@ -151,6 +148,85 @@ const fulfillPaidSession = async (session: Stripe.Checkout.Session) => {
   }
 
   const now = new Date();
+  const paymentIntentId =
+    typeof session.payment_intent === "string" ? session.payment_intent : null;
+
+  // Atomically claim the listing as sold before finalizing the payment
+  const listingId = String(order.listingId);
+  const claimedListing = ObjectId.isValid(listingId)
+    ? await listings.findOneAndUpdate(
+        { _id: new ObjectId(listingId), status: { $ne: "sold" } },
+        { $set: { status: "sold", updatedAt: now } },
+        { returnDocument: "after" }
+      )
+    : null;
+
+  if (!claimedListing) {
+    // Listing was already sold to someone else — refund automatically
+    let refundId: string | null = null;
+    if (paymentIntentId) {
+      const stripe = getStripe();
+      const refund = await stripe.refunds.create({
+        payment_intent: paymentIntentId,
+      });
+      refundId = refund.id;
+    }
+
+    const refundDoc: IPayment = {
+      orderId: String(order._id),
+      transactionId,
+      amount: order.amount,
+      method: "stripe",
+      status: "refunded",
+      gatewayResponse: {
+        sessionId: session.id,
+        paymentStatus: session.payment_status,
+        paymentIntent: paymentIntentId,
+        refundId,
+        reason: "listing_already_sold",
+        currency: session.currency,
+        amountTotal: session.amount_total,
+      },
+      createdAt: now,
+    };
+
+    let refundedPaymentId: ObjectId | string | undefined;
+    try {
+      const inserted = await payments.insertOne(refundDoc);
+      refundedPaymentId = inserted.insertedId;
+    } catch (error) {
+      if (!isDuplicateKeyError(error)) throw error;
+    }
+
+    const refundedOrder = await orders.findOneAndUpdate(
+      { _id: orderObjectId },
+      {
+        $set: {
+          paymentStatus: "refunded",
+          status: "refunded",
+          updatedAt: now,
+        },
+      },
+      { returnDocument: "after" }
+    );
+
+    await notificationsService.createNotification({
+      userId: String(order.buyerId),
+      type: "order_status",
+      title: "Payment Refunded",
+      message:
+        "This item was sold just before your payment completed. Your payment has been automatically refunded.",
+      link: `/dashboard/user/orders/${String(order._id)}`,
+    });
+
+    return {
+      alreadyProcessed: false,
+      refunded: true,
+      payment: { ...refundDoc, _id: refundedPaymentId },
+      order: refundedOrder ?? order,
+    };
+  }
+
   const paymentDoc: IPayment = {
     orderId: String(order._id),
     transactionId,
@@ -160,10 +236,7 @@ const fulfillPaidSession = async (session: Stripe.Checkout.Session) => {
     gatewayResponse: {
       sessionId: session.id,
       paymentStatus: session.payment_status,
-      paymentIntent:
-        typeof session.payment_intent === "string"
-          ? session.payment_intent
-          : null,
+      paymentIntent: paymentIntentId,
       currency: session.currency,
       amountTotal: session.amount_total,
     },
@@ -198,16 +271,17 @@ const fulfillPaidSession = async (session: Stripe.Checkout.Session) => {
     { returnDocument: "after" }
   );
 
-  const listingId = String(order.listingId);
-  if (ObjectId.isValid(listingId)) {
-    await listings.updateOne(
-      { _id: new ObjectId(listingId) },
-      { $set: { status: "sold", updatedAt: now } }
-    );
-  }
+  await notificationsService.createNotification({
+    userId: String(order.buyerId),
+    type: "payment_success",
+    title: "Payment Confirmed",
+    message: `Your payment of BDT ${order.amount} for order #${String(order._id).slice(-6)} succeeded.`,
+    link: `/dashboard/user/orders/${String(order._id)}`,
+  });
 
   return {
     alreadyProcessed: false,
+    refunded: false,
     payment: { ...paymentDoc, _id: insertedId },
     order: updatedOrder ?? order,
   };
@@ -441,10 +515,41 @@ const getAdminPayments = async (query: {
   };
 };
 
+const getMySalesPayments = async (sellerId: string) => {
+  const pipeline: Document[] = [
+    {
+      $addFields: {
+        orderObjectId: {
+          $convert: { input: "$orderId", to: "objectId", onError: null, onNull: null },
+        },
+      },
+    },
+    {
+      $lookup: {
+        from: "orders",
+        localField: "orderObjectId",
+        foreignField: "_id",
+        as: "order",
+      },
+    },
+    { $unwind: "$order" },
+    { $match: { "order.sellerId": sellerId } },
+    { $sort: { createdAt: -1 } },
+    {
+      $project: {
+        orderObjectId: 0,
+      },
+    },
+  ];
+
+  return getPaymentsCollection().aggregate(pipeline).toArray();
+};
+
 export const paymentsService = {
   createCheckoutSession,
   verifyCheckoutSession,
   handleWebhook,
   getMyPayments,
+  getMySalesPayments,
   getAdminPayments,
 };

@@ -5,6 +5,8 @@ import {
   getPaymentsCollection,
   getUsersCollection,
 } from "../../config";
+import { getStripe } from "../../lib/stripe";
+import { notificationsService } from "../notifications/notifications.service";
 import type { IAuthUser } from "../users/users.interface";
 import { ApiError, escapeRegex, toObjectId } from "../../utils";
 import type { IOrder, OrderPaymentStatus, OrderStatus } from "./orders.interface";
@@ -35,12 +37,37 @@ const createOrder = async (
     throw new ApiError(400, "You cannot purchase your own listing");
   }
 
-  // Strictly derive price and sellerId from database
+  const orders = getOrdersCollection();
+  const normalizedListingId = String(listing._id);
   const now = new Date();
+
+  // Reuse an existing unpaid pending order for the same buyer + listing
+  const existingUnpaid = await orders.findOneAndUpdate(
+    {
+      buyerId,
+      listingId: normalizedListingId,
+      status: "pending",
+      paymentStatus: "unpaid",
+    },
+    {
+      $set: {
+        amount: listing.price,
+        shippingAddress: payload.shippingAddress,
+        updatedAt: now,
+      },
+    },
+    { returnDocument: "after" }
+  );
+
+  if (existingUnpaid) {
+    return existingUnpaid;
+  }
+
+  // Strictly derive price and sellerId from database
   const doc: IOrder = {
     buyerId,
     sellerId: String(listing.sellerId),
-    listingId: String(listing._id),
+    listingId: normalizedListingId,
     amount: listing.price,
     status: "pending",
     paymentStatus: "unpaid",
@@ -49,8 +76,18 @@ const createOrder = async (
     updatedAt: now,
   };
 
-  const result = await getOrdersCollection().insertOne(doc);
-  return { ...doc, _id: result.insertedId };
+  const result = await orders.insertOne(doc);
+  const createdOrder = { ...doc, _id: result.insertedId };
+
+  await notificationsService.createNotification({
+    userId: String(listing.sellerId),
+    type: "order_placed",
+    title: "New Order Placed",
+    message: `A buyer placed an order for "${listing.title}".`,
+    link: "/dashboard/seller/sales",
+  });
+
+  return createdOrder;
 };
 
 const getMyOrders = async (buyerId: string) => {
@@ -95,6 +132,7 @@ const updateOrderStatus = async (
   nextStatus: OrderStatus
 ) => {
   const orders = getOrdersCollection();
+  const payments = getPaymentsCollection();
   const objectId = toObjectId(id, "order ID");
   const order = await orders.findOne({ _id: objectId });
 
@@ -133,7 +171,10 @@ const updateOrderStatus = async (
 
   if (nextStatus === "shipped") {
     if (!isSeller && !isAdmin) {
-      throw new ApiError(403, "Only the seller or admin can mark an order as shipped");
+      throw new ApiError(
+        403,
+        "Only the seller or admin can mark an order as shipped"
+      );
     }
     if (order.paymentStatus !== "paid") {
       throw new ApiError(400, "Cannot ship an unpaid order");
@@ -146,7 +187,10 @@ const updateOrderStatus = async (
     }
   } else if (nextStatus === "delivered") {
     if (!isBuyer && !isSeller && !isAdmin) {
-      throw new ApiError(403, "You are not authorized to mark this order as delivered");
+      throw new ApiError(
+        403,
+        "You are not authorized to mark this order as delivered"
+      );
     }
     if (order.paymentStatus !== "paid") {
       throw new ApiError(400, "Cannot mark an unpaid order as delivered");
@@ -158,8 +202,14 @@ const updateOrderStatus = async (
       );
     }
   } else if (nextStatus === "cancelled") {
-    if (!isAdmin) {
-      throw new ApiError(403, "Only admins can cancel orders via this endpoint");
+    const buyerCanCancelUnpaid =
+      isBuyer && currentStatus === "pending" && order.paymentStatus === "unpaid";
+
+    if (!isAdmin && !buyerCanCancelUnpaid) {
+      throw new ApiError(
+        403,
+        "Buyers can only cancel their own unpaid pending orders"
+      );
     }
     if (currentStatus === "delivered") {
       throw new ApiError(400, "Cannot cancel an already delivered order");
@@ -171,6 +221,31 @@ const updateOrderStatus = async (
     if (order.paymentStatus !== "paid") {
       throw new ApiError(400, "Only paid orders can be refunded");
     }
+
+    const paidPayment = await payments.findOne({
+      orderId: String(order._id),
+      status: "paid",
+    });
+
+    const storedPaymentIntent =
+      typeof paidPayment?.gatewayResponse?.paymentIntent === "string"
+        ? paidPayment.gatewayResponse.paymentIntent
+        : paidPayment?.transactionId?.startsWith("pi_")
+          ? paidPayment.transactionId
+          : null;
+
+    if (!storedPaymentIntent) {
+      throw new ApiError(
+        400,
+        "No Stripe payment intent found for this order to process a refund"
+      );
+    }
+
+    const stripe = getStripe();
+    await stripe.refunds.create({
+      payment_intent: storedPaymentIntent,
+    });
+
     updateSet.paymentStatus = "refunded";
   } else {
     throw new ApiError(
@@ -186,10 +261,66 @@ const updateOrderStatus = async (
   );
 
   if (nextStatus === "refunded") {
-    await getPaymentsCollection().updateMany(
+    await payments.updateMany(
       { orderId: String(order._id), status: "paid" },
       { $set: { status: "refunded" } }
     );
+  }
+
+  const orderIdStr = String(order._id);
+  if (nextStatus === "shipped") {
+    await notificationsService.createNotification({
+      userId: String(order.buyerId),
+      type: "order_status",
+      title: "Order Shipped",
+      message: `Your order #${orderIdStr.slice(-6)} has been marked as shipped.`,
+      link: `/dashboard/user/orders/${orderIdStr}`,
+    });
+  } else if (nextStatus === "delivered") {
+    await notificationsService.createNotification({
+      userId: String(order.sellerId),
+      type: "order_status",
+      title: "Order Delivered",
+      message: `Order #${orderIdStr.slice(-6)} has been marked as delivered.`,
+      link: "/dashboard/seller/sales",
+    });
+    if (!isBuyer) {
+      await notificationsService.createNotification({
+        userId: String(order.buyerId),
+        type: "order_status",
+        title: "Order Delivered",
+        message: `Your order #${orderIdStr.slice(-6)} is delivered. You can now leave a review!`,
+        link: `/dashboard/user/orders/${orderIdStr}`,
+      });
+    }
+  } else if (nextStatus === "cancelled") {
+    const recipientId = isBuyer ? String(order.sellerId) : String(order.buyerId);
+    await notificationsService.createNotification({
+      userId: recipientId,
+      type: "order_status",
+      title: "Order Cancelled",
+      message: `Order #${orderIdStr.slice(-6)} has been cancelled.`,
+      link: isBuyer
+        ? "/dashboard/seller/sales"
+        : `/dashboard/user/orders/${orderIdStr}`,
+    });
+  } else if (nextStatus === "refunded") {
+    await Promise.all([
+      notificationsService.createNotification({
+        userId: String(order.buyerId),
+        type: "order_status",
+        title: "Order Refunded",
+        message: `Your payment for order #${orderIdStr.slice(-6)} has been refunded via Stripe.`,
+        link: `/dashboard/user/orders/${orderIdStr}`,
+      }),
+      notificationsService.createNotification({
+        userId: String(order.sellerId),
+        type: "order_status",
+        title: "Order Refunded",
+        message: `Order #${orderIdStr.slice(-6)} has been refunded by an admin.`,
+        link: "/dashboard/seller/sales",
+      }),
+    ]);
   }
 
   return updated;
@@ -197,6 +328,8 @@ const updateOrderStatus = async (
 
 interface AdminOrdersQuery {
   search?: string;
+  buyerId?: string;
+  sellerId?: string;
   status?: OrderStatus;
   paymentStatus?: OrderPaymentStatus;
   startDate?: string;
@@ -207,6 +340,14 @@ interface AdminOrdersQuery {
 
 const getAdminOrders = async (query: AdminOrdersQuery) => {
   const filter: Filter<IOrder> = {};
+
+  if (query.buyerId) {
+    filter.buyerId = query.buyerId;
+  }
+
+  if (query.sellerId) {
+    filter.sellerId = query.sellerId;
+  }
 
   if (query.status) {
     filter.status = query.status;

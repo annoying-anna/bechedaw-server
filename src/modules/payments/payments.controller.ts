@@ -36,7 +36,9 @@ const verifyPayment = catchAsync(async (req: Request, res: Response) => {
     statusCode: 200,
     message: result.alreadyProcessed
       ? "Payment was already verified and recorded"
-      : "Payment verified and order confirmed",
+      : "refunded" in result && result.refunded
+        ? "Listing was already sold; payment has been automatically refunded"
+        : "Payment verified and order confirmed",
     data: result,
   });
 });
@@ -81,10 +83,23 @@ const getAdminPayments = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+const getMySalesPayments = catchAsync(async (req: Request, res: Response) => {
+  if (!req.user) throw new ApiError(401, "Authentication required");
+  const payments = await paymentsService.getMySalesPayments(req.user.id);
+
+  sendResponse(res, {
+    success: true,
+    statusCode: 200,
+    message: "Seller payment history fetched successfully",
+    data: payments,
+  });
+});
+
 export const paymentsController = {
   createCheckoutSession,
   verifyPayment,
   webhookHandler,
   getMyPayments,
+  getMySalesPayments,
   getAdminPayments,
 };

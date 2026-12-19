@@ -31,6 +31,8 @@ export const updateOrderStatusSchema = z.object({
 
 export const adminOrdersQuerySchema = z.object({
   search: z.string().trim().optional(),
+  buyerId: z.string().trim().optional(),
+  sellerId: z.string().trim().optional(),
   status: orderStatusSchema.optional(),
   paymentStatus: orderPaymentStatusSchema.optional(),
   startDate: z.string().trim().optional(),
