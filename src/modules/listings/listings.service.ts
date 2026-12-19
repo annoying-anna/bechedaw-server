@@ -5,6 +5,7 @@ import {
   getOrdersCollection,
 } from "../../config";
 import type { IAuthUser } from "../users/users.interface";
+import { notificationsService } from "../notifications/notifications.service";
 import {
   ApiError,
   buildRefOrConditions,
@@ -27,6 +28,7 @@ export interface ListingQueryParams {
   condition?: ListingCondition;
   location?: string;
   isFeatured?: boolean;
+  sellerId?: string;
   status?: ListingStatus;
   sort: "newest" | "price_asc" | "price_desc" | "popular";
   page: number;
@@ -82,6 +84,9 @@ const buildListingFilter = async (
   if (isAdminView) {
     if (query.status) {
       andConditions.push({ status: query.status });
+    }
+    if (query.sellerId) {
+      andConditions.push({ sellerId: query.sellerId });
     }
   } else {
     andConditions.push({ status: { $in: ["approved", "active"] } });
@@ -409,6 +414,21 @@ const updateListingStatus = async (id: string, status: ListingStatus) => {
 
   if (!updated) {
     throw new ApiError(404, "Listing not found");
+  }
+
+  if (status === "approved" || status === "active" || status === "rejected") {
+    const approved = status === "approved" || status === "active";
+    await notificationsService.createNotification({
+      userId: String(updated.sellerId),
+      type: approved ? "listing_approved" : "listing_rejected",
+      title: approved ? "Listing Approved" : "Listing Rejected",
+      message: approved
+        ? `Your listing "${updated.title}" has been approved and is now live.`
+        : `Your listing "${updated.title}" was rejected by moderation. Please review and update it.`,
+      link: approved
+        ? `/listings/${String(updated._id)}`
+        : `/dashboard/seller/listings`,
+    });
   }
 
   return updated;

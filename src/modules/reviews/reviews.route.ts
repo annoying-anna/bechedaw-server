@@ -5,6 +5,7 @@ import { reviewsController } from "./reviews.controller";
 const router = Router();
 
 // Static routes first
+router.get("/testimonials", reviewsController.getTestimonials);
 router.post("/", verifyAuth, reviewsController.createReview);
 router.get("/my-reviews", verifyAuth, reviewsController.getMyReviews);
 router.get(

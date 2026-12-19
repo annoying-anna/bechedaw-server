@@ -155,11 +155,80 @@ const deleteReview = async (id: string) => {
   return deleted;
 };
 
+const getTestimonials = async (limit = 6) => {
+  const safeLimit = Math.min(Math.max(limit, 1), 12);
+
+  return getReviewsCollection()
+    .aggregate([
+      { $match: { rating: { $gte: 4 } } },
+      { $sort: { createdAt: -1 } },
+      { $limit: safeLimit },
+      {
+        $addFields: {
+          reviewerObjectId: {
+            $convert: {
+              input: "$reviewerId",
+              to: "objectId",
+              onError: null,
+              onNull: null,
+            },
+          },
+          listingObjectId: {
+            $convert: {
+              input: "$listingId",
+              to: "objectId",
+              onError: null,
+              onNull: null,
+            },
+          },
+        },
+      },
+      {
+        $lookup: {
+          from: "users",
+          localField: "reviewerObjectId",
+          foreignField: "_id",
+          pipeline: [{ $project: { _id: 1, name: 1, profileImage: 1 } }],
+          as: "reviewer",
+        },
+      },
+      {
+        $lookup: {
+          from: "listings",
+          localField: "listingObjectId",
+          foreignField: "_id",
+          pipeline: [
+            {
+              $project: {
+                _id: 1,
+                title: 1,
+                image: { $arrayElemAt: ["$images", 0] },
+              },
+            },
+          ],
+          as: "listing",
+        },
+      },
+      {
+        $project: {
+          _id: 1,
+          rating: 1,
+          comment: 1,
+          createdAt: 1,
+          reviewer: { $arrayElemAt: ["$reviewer", 0] },
+          listing: { $arrayElemAt: ["$listing", 0] },
+        },
+      },
+    ])
+    .toArray();
+};
+
 export const reviewsService = {
   createReview,
   getMyReviews,
   getSellerReviews,
   getListingReviews,
+  getTestimonials,
   getAdminReviews,
   deleteReview,
 };

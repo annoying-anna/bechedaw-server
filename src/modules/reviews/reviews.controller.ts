@@ -88,11 +88,25 @@ const deleteReview = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+const getTestimonials = catchAsync(async (req: Request, res: Response) => {
+  const rawLimit = Number(req.query.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 6;
+  const testimonials = await reviewsService.getTestimonials(limit);
+
+  sendResponse(res, {
+    success: true,
+    statusCode: 200,
+    message: "Testimonials fetched successfully",
+    data: testimonials,
+  });
+});
+
 export const reviewsController = {
   createReview,
   getMyReviews,
   getSellerReviews,
   getListingReviews,
+  getTestimonials,
   getAdminReviews,
   deleteReview,
 };

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const chatMessageSchema = z.object({
   role: z.enum(["user", "model"]),
-  text: z.string().trim().min(1).max(2000),
+  text: z.string().trim().min(1).max(1000),
 });
 
 export const assistantRequestSchema = z.object({
@@ -10,8 +10,8 @@ export const assistantRequestSchema = z.object({
     .string()
     .trim()
     .min(1, "Message is required")
-    .max(1000, "Message must be 1000 characters or fewer"),
-  history: z.array(chatMessageSchema).max(12).optional(),
+    .max(800, "Message must be 800 characters or fewer"),
+  history: z.array(chatMessageSchema).max(10).optional(),
 });
 
 export const aiValidation = {

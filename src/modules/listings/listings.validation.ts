@@ -56,6 +56,7 @@ export const listingQuerySchema = z.object({
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
+  sellerId: z.string().trim().optional(),
   status: listingStatusSchema.optional(),
   sort: z
     .enum(["newest", "price_asc", "price_desc", "popular"])
