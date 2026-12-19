@@ -5,6 +5,7 @@ import { env } from "./config/env";
 import { getAuth } from "./lib/auth";
 import { globalErrorHandler, notFoundHandler } from "./middlewares";
 import { apiRoutes } from "./modules";
+import { paymentsController } from "./modules/payments/payments.controller";
 import { sendResponse } from "./utils";
 
 const app: Application = express();
@@ -21,6 +22,13 @@ app.use(
 app.all("/api/auth/*splat", (req: Request, res: Response) => {
   return toNodeHandler(getAuth())(req, res);
 });
+
+// Stripe webhook MUST receive raw body BEFORE express.json() for signature verification
+app.post(
+  "/api/payments/webhook",
+  express.raw({ type: "application/json" }),
+  paymentsController.webhookHandler
+);
 
 // Body parsers
 app.use(express.json());

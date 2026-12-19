@@ -7,21 +7,23 @@ export const paymentStatusSchema = z.enum([
   "refunded",
 ]);
 
-export const initiatePaymentSchema = z.object({
+export const createCheckoutSessionSchema = z.object({
   orderId: z.string().trim().min(1, "Order ID is required"),
-  method: z.string().trim().min(2, "Payment method is required").max(50),
 });
 
-export const verifyPaymentSchema = z.object({
-  orderId: z.string().trim().min(1, "Order ID is required"),
-  transactionId: z.string().trim().min(1, "Transaction ID is required"),
-  amount: z.number().positive("Amount must be positive").optional(),
-  status: paymentStatusSchema,
-  gatewayResponse: z.record(z.string(), z.unknown()).optional(),
+export const verifyCheckoutSessionSchema = z.object({
+  sessionId: z.string().trim().min(1, "Stripe session ID is required"),
+});
+
+export const adminPaymentsQuerySchema = z.object({
+  status: paymentStatusSchema.optional(),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
 });
 
 export const paymentsValidation = {
   paymentStatusSchema,
-  initiatePaymentSchema,
-  verifyPaymentSchema,
+  createCheckoutSessionSchema,
+  verifyCheckoutSessionSchema,
+  adminPaymentsQuerySchema,
 };
