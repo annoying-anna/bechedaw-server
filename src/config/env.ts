@@ -14,6 +14,7 @@ export const env = {
   STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET || "",
   STRIPE_CURRENCY: (process.env.STRIPE_CURRENCY || "bdt").toLowerCase(),
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || "",
+  GEMINI_MODEL: process.env.GEMINI_MODEL || "gemini-2.5-flash",
   SEED_ADMIN_EMAIL: process.env.SEED_ADMIN_EMAIL || "admin@bechedaw.com",
   SEED_ADMIN_PASSWORD: process.env.SEED_ADMIN_PASSWORD || "Admin123",
   SEED_ADMIN_NAME: process.env.SEED_ADMIN_NAME || "Bechedaw Admin",
