@@ -234,17 +234,23 @@ const updateOrderStatus = async (
           ? paidPayment.transactionId
           : null;
 
-    if (!storedPaymentIntent) {
-      throw new ApiError(
-        400,
-        "No Stripe payment intent found for this order to process a refund"
-      );
-    }
+    const isSeedTransaction =
+      Boolean(paidPayment?.transactionId?.startsWith("pi_seed_")) ||
+      Boolean(storedPaymentIntent?.startsWith("pi_seed_"));
 
-    const stripe = getStripe();
-    await stripe.refunds.create({
-      payment_intent: storedPaymentIntent,
-    });
+    if (!isSeedTransaction) {
+      if (!storedPaymentIntent) {
+        throw new ApiError(
+          400,
+          "No Stripe payment intent found for this order to process a refund"
+        );
+      }
+
+      const stripe = getStripe();
+      await stripe.refunds.create({
+        payment_intent: storedPaymentIntent,
+      });
+    }
 
     updateSet.paymentStatus = "refunded";
   } else {

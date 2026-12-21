@@ -232,4 +232,62 @@ describe("Bechedaw Server API (isolated unit & supertest suite)", () => {
       (env as { GEMINI_API_KEY: string }).GEMINI_API_KEY = prevKey;
     }
   });
+
+  it("13. ordersService.updateOrderStatus skips Stripe refund for pi_seed_ transactions and updates DB statuses", async () => {
+    const orderId = new ObjectId();
+    const orderFindOneAndUpdate = vi.fn().mockResolvedValue({
+      _id: orderId,
+      buyerId: "buyer-1",
+      sellerId: "seller-1",
+      listingId: "listing-1",
+      status: "refunded",
+      paymentStatus: "refunded",
+    });
+    const paymentUpdateMany = vi.fn().mockResolvedValue({ modifiedCount: 1 });
+
+    vi.spyOn(dbConfig, "getOrdersCollection").mockReturnValue({
+      findOne: vi.fn().mockResolvedValue({
+        _id: orderId,
+        buyerId: "buyer-1",
+        sellerId: "seller-1",
+        listingId: "listing-1",
+        status: "delivered",
+        paymentStatus: "paid",
+      }),
+      findOneAndUpdate: orderFindOneAndUpdate,
+    } as never);
+
+    vi.spyOn(dbConfig, "getPaymentsCollection").mockReturnValue({
+      findOne: vi.fn().mockResolvedValue({
+        _id: new ObjectId(),
+        orderId: String(orderId),
+        transactionId: "pi_seed_1",
+        status: "paid",
+        gatewayResponse: { paymentIntent: "pi_seed_1" },
+      }),
+      updateMany: paymentUpdateMany,
+    } as never);
+
+    vi.spyOn(dbConfig, "getNotificationsCollection").mockReturnValue({
+      insertOne: vi.fn().mockResolvedValue({ insertedId: new ObjectId() }),
+    } as never);
+
+    const updated = await ordersService.updateOrderStatus(
+      String(orderId),
+      { id: "admin-1", email: "admin@bechedaw.com", role: "admin" },
+      "refunded"
+    );
+
+    expect(updated.status).toBe("refunded");
+    expect(updated.paymentStatus).toBe("refunded");
+    expect(orderFindOneAndUpdate).toHaveBeenCalledWith(
+      { _id: orderId },
+      { $set: expect.objectContaining({ status: "refunded", paymentStatus: "refunded" }) },
+      { returnDocument: "after" }
+    );
+    expect(paymentUpdateMany).toHaveBeenCalledWith(
+      { orderId: String(orderId), status: "paid" },
+      { $set: { status: "refunded" } }
+    );
+  });
 });
