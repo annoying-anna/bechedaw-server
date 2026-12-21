@@ -490,9 +490,11 @@ const askAssistant = async (
     });
     reply = (response.text || "").trim();
   } catch (err) {
+    const safeReason =
+      err instanceof Error ? err.message : "Gemini request failed";
     console.warn(
       "[Bechedaw Assistant] Gemini unavailable, using grounded DB fallback:",
-      err instanceof Error ? err.message : err
+      safeReason
     );
     usedFallback = true;
     reply = buildGroundedFallbackReply(
@@ -505,6 +507,7 @@ const askAssistant = async (
   }
 
   if (!reply) {
+    usedFallback = true;
     reply = buildGroundedFallbackReply(
       message,
       totalActiveCount,
@@ -530,6 +533,7 @@ const askAssistant = async (
   return {
     reply,
     recommendedListings,
+    source: usedFallback ? ("fallback" as const) : ("gemini" as const),
   };
 };
 
