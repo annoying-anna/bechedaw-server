@@ -40,15 +40,15 @@ Informal social-media buy-and-sell groups lack seller verification, structured s
 - **Security Hardening** — `helmet`, tiered `express-rate-limit` (stricter on `/api/auth` and `/api/ai`), exact `CLIENT_URL` CORS with credentials, and Zod v4 validation across modules.
 
 ## Test Credentials (Seeded Accounts)
-Populated idempotently by running `npm run seed`. Credentials are read from `SEED_*` env vars (used on the live Render deployment below), falling back to `Admin123` / `Seller123` / `Buyer123` in `src/config/env.ts` if unset locally:
+Populated idempotently by running `npm run seed` (local fallback defaults come from `src/config/env.ts` when `SEED_*` environment variables are unset):
 
-| Role | Email | Live / `.env` Password | `env.ts` Fallback | Status |
-| --- | --- | --- | --- | --- |
-| **Admin** | `admin@bechedaw.com` | `AdminPassword123!` | `Admin123` | Active |
-| **Approved Seller 1** | `seller@bechedaw.com` | `SellerPassword123!` | `Seller123` | `approved` |
-| **Approved Seller 2** | `seller2@bechedaw.com` | `SellerPassword123!` | `SellerPassword123!` | `approved` |
-| **Approved Seller 3** | `seller3@bechedaw.com` | `SellerPassword123!` | `SellerPassword123!` | `approved` |
-| **Buyer (`user`)** | `buyer@bechedaw.com` | `BuyerPassword123!` | `Buyer123` | Active |
+| Role | Email | Password | Status |
+| --- | --- | --- | --- |
+| **Admin** | `admin@bechedaw.com` | `AdminPassword123!` | Active |
+| **Approved Seller 1** | `seller@bechedaw.com` | `SellerPassword123!` | `approved` |
+| **Approved Seller 2** | `seller2@bechedaw.com` | `SellerPassword123!` | `approved` |
+| **Approved Seller 3** | `seller3@bechedaw.com` | `SellerPassword123!` | `approved` |
+| **Buyer (`user`)** | `buyer@bechedaw.com` | `BuyerPassword123!` | Active |
 
 ### What `npm run seed` Creates
 - **5 Users:** 1 Admin, 3 Approved Sellers with business profiles, and 1 Buyer.
@@ -63,6 +63,7 @@ Populated idempotently by running `npm run seed`. Credentials are read from `SEE
 - **Start Command:** `npm start`
 - **Node.js Version:** `24.24.0`
 - **Database:** MongoDB Atlas (`bechedaw` database, indexes ensured on startup)
+- **Cold Start Note:** Hosted on Render's free tier, so the first request after idle periods may take ~20–40 seconds to wake up (the frontend automatically retries once and shows a waking-up banner).
 
 ## Project Structure
 ```text
@@ -123,6 +124,9 @@ npm install
 cp .env.example .env   # Configure MONGODB_URI, BETTER_AUTH_SECRET, etc.
 npm run seed           # Seed 5 users, 6 categories, 35 listings, 6 orders/payments, and 5 reviews
 npm run dev            # Start dev server with tsx watch
+
+# Optional: forward local Stripe webhooks during development
+stripe listen --forward-to localhost:5000/api/payments/webhook
 ```
 
 ## Build & Verify
@@ -134,8 +138,8 @@ npm start              # Run production server from dist/server.js
 ```
 
 ## Testing the Full Flow
-1. **Register & Buy:** Register a new buyer account (or sign in as `buyer@bechedaw.com`), open an active listing, click **Buy Now**, enter a shipping address, and complete Stripe Checkout using test card `4242 4242 4242 4242` (any future expiry + any 3-digit CVC).
-2. **Ship:** Sign in as the listing's seller (`seller@bechedaw.com`) -> **My Sales** -> click **Mark as Shipped**.
+1. **Register & Buy:** Register a new buyer account (or sign in as `buyer@bechedaw.com`), open an active listing owned by `seller@bechedaw.com` (or sign in as that listing's seller in step 2), click **Buy Now**, enter a shipping address, and complete Stripe Checkout using test card `4242 4242 4242 4242` (any future expiry + any 3-digit CVC).
+2. **Ship:** Sign in as that listing's seller (`seller@bechedaw.com`) -> **My Sales** -> click **Mark as Shipped**.
 3. **Deliver & Review:** Back on the buyer's **My Orders** / order details page, click **Mark as Delivered** and submit a star rating & comment.
 4. **Admin Oversight:** Sign in as `admin@bechedaw.com` -> **Transactions** (`/dashboard/admin/transactions` or `GET /api/payments/admin/all`) to view the verified paid transaction.
 
