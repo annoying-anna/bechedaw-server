@@ -1,0 +1,770 @@
+openapi: 3.0.3
+info:
+  title: Bechedaw.com Marketplace API
+  version: 1.0.0
+  description: >
+    REST API for Bechedaw.com — Community Buy & Sell Marketplace for Pre-Owned Goods.
+    Supports BetterAuth (cookie + EdDSA JWT Bearer), 3-role RBAC (admin, seller, user),
+    moderated listings, Stripe Checkout + webhooks, MongoDB aggregation analytics,
+    grounded Google Gemini AI Assistant, notifications, and Cloudinary uploads.
+servers:
+  - url: http://localhost:5000/api
+    description: Local development server
+  - url: https://bechedaw-server-8p7d.onrender.com/api
+    description: Production server (Render)
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: BetterAuth JWT issued via /api/auth/token
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: better-auth.session_token
+
+  schemas:
+    ApiResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        statusCode:
+          type: integer
+        message:
+          type: string
+        data:
+          nullable: true
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        statusCode:
+          type: integer
+          example: 400
+        message:
+          type: string
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Server and MongoDB health check
+      responses:
+        "200":
+          description: Service is healthy
+
+  /auth/sign-up/email:
+    post:
+      tags: [Auth]
+      summary: Register a buyer (user) or pending seller (seller)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, example: "Amina Karim" }
+                email: { type: string, format: email, example: "amina@example.com" }
+                password: { type: string, example: "SecurePass1" }
+                role: { type: string, enum: [user, seller], default: user }
+      responses:
+        "200": { description: Registered successfully }
+        "400": { description: Validation error }
+        "403": { description: Self-registration as admin forbidden }
+
+  /auth/sign-in/email:
+    post:
+      tags: [Auth]
+      summary: Sign in with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, example: "buyer@bechedaw.com" }
+                password: { type: string, example: "BuyerPassword123!" }
+      responses:
+        "200": { description: Authenticated }
+        "401": { description: Invalid credentials }
+
+  /users/me:
+    get:
+      tags: [Users]
+      summary: Get current authenticated user profile
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Profile fetched }
+        "401": { description: Authentication required }
+    patch:
+      tags: [Users]
+      summary: Update current user profile (role/sellerStatus/isBanned immutable)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, example: "Updated Name" }
+                phone: { type: string, example: "+8801700000000" }
+                address: { type: string, example: "Dhanmondi, Dhaka" }
+      responses:
+        "200": { description: Profile updated }
+
+  /users/wishlist:
+    get:
+      tags: [Users]
+      summary: Get user's saved wishlist listings
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Wishlist returned }
+
+  /users/wishlist/{listingId}:
+    post:
+      tags: [Users]
+      summary: Add an approved listing to wishlist
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: listingId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Added to wishlist }
+    delete:
+      tags: [Users]
+      summary: Remove listing from wishlist
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: listingId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Removed from wishlist }
+
+  /users:
+    get:
+      tags: [Users (Admin)]
+      summary: List/search all users (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: role
+          schema: { type: string, enum: [admin, user, seller] }
+      responses:
+        "200": { description: Users list }
+        "403": { description: Admin role required }
+
+  /users/{id}/ban:
+    patch:
+      tags: [Users (Admin)]
+      summary: Toggle ban status for a user (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Ban status updated }
+
+  /users/{id}/promote:
+    patch:
+      tags: [Users (Admin)]
+      summary: Promote a buyer to approved seller (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: User promoted }
+
+  /categories:
+    get:
+      tags: [Categories]
+      summary: List active categories (admins may pass ?includeInactive=true)
+      responses:
+        "200": { description: Categories list }
+    post:
+      tags: [Categories (Admin)]
+      summary: Create a category (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, description, image]
+              properties:
+                name: { type: string, example: "Gadgets" }
+                description: { type: string, example: "Smartwatches and accessories." }
+                image: { type: string, format: uri }
+                isActive: { type: boolean, default: true }
+      responses:
+        "201": { description: Category created }
+
+  /categories/{id}:
+    patch:
+      tags: [Categories (Admin)]
+      summary: Update a category (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Category updated }
+    delete:
+      tags: [Categories (Admin)]
+      summary: Delete a category (fails with 400 if listings reference it)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Category deleted }
+        "400": { description: Listings still reference this category }
+
+  /seller-applications:
+    post:
+      tags: [Seller Applications]
+      summary: Submit seller verification application (User role)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [businessName, businessDescription, nidOrDocument]
+              properties:
+                businessName: { type: string, example: "Dhaka Pre-Owned Hub" }
+                businessDescription: { type: string, example: "Pre-owned laptops and gadgets." }
+                nidOrDocument: { type: string, format: uri }
+      responses:
+        "201": { description: Application submitted }
+        "409": { description: Pending application already exists }
+    get:
+      tags: [Seller Applications (Admin)]
+      summary: List seller applications (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Applications list }
+
+  /seller-applications/me:
+    get:
+      tags: [Seller Applications]
+      summary: View own seller applications
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Applications returned }
+
+  /seller-applications/{id}/review:
+    patch:
+      tags: [Seller Applications (Admin)]
+      summary: Approve or reject a pending seller application
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [approved, rejected] }
+      responses:
+        "200": { description: Application reviewed }
+
+  /listings:
+    get:
+      tags: [Listings]
+      summary: Search, filter, sort, and paginate approved/active listings
+      parameters:
+        - in: query
+          name: search
+          schema: { type: string }
+        - in: query
+          name: category
+          schema: { type: string }
+        - in: query
+          name: minPrice
+          schema: { type: number }
+        - in: query
+          name: maxPrice
+          schema: { type: number }
+        - in: query
+          name: condition
+          schema: { type: string, enum: [new, like-new, used, refurbished] }
+        - in: query
+          name: location
+          schema: { type: string }
+        - in: query
+          name: isFeatured
+          schema: { type: boolean }
+        - in: query
+          name: sort
+          schema: { type: string, enum: [newest, price_asc, price_desc, popular] }
+        - in: query
+          name: page
+          schema: { type: integer, default: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, default: 12 }
+      responses:
+        "200": { description: Paginated listings }
+    post:
+      tags: [Listings (Seller)]
+      summary: Create a pending listing (Approved Seller only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, description, images, price, categoryId, condition, location]
+              properties:
+                title: { type: string, example: "iPhone 13 128GB" }
+                description: { type: string, example: "89% battery health, original box." }
+                images: { type: array, items: { type: string, format: uri } }
+                price: { type: number, example: 48500 }
+                categoryId: { type: string }
+                condition: { type: string, enum: [new, like-new, used, refurbished] }
+                location: { type: string, example: "Dhanmondi, Dhaka" }
+      responses:
+        "201": { description: Listing created as pending }
+
+  /listings/featured:
+    get:
+      tags: [Listings]
+      summary: Get featured approved listings
+      responses:
+        "200": { description: Featured listings }
+
+  /listings/my-listings:
+    get:
+      tags: [Listings (Seller)]
+      summary: Get approved seller's own listings
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Seller listings }
+
+  /listings/admin/all:
+    get:
+      tags: [Listings (Admin)]
+      summary: Get all listings across statuses (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: All listings }
+
+  /listings/{id}:
+    get:
+      tags: [Listings]
+      summary: Get single listing details and increment views
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Listing details }
+        "404": { description: Listing not found }
+    patch:
+      tags: [Listings (Seller/Admin)]
+      summary: Update listing (Owner or Admin)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Listing updated }
+    delete:
+      tags: [Listings (Seller/Admin)]
+      summary: Delete or soft-archive listing if orders reference it
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Listing deleted or archived }
+
+  /listings/{id}/status:
+    patch:
+      tags: [Listings (Admin)]
+      summary: Moderate listing status (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Listing moderated }
+
+  /listings/{id}/feature:
+    patch:
+      tags: [Listings (Admin)]
+      summary: Toggle featured flag (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Feature flag updated }
+
+  /orders:
+    post:
+      tags: [Orders]
+      summary: Create (or reuse unpaid) order with server-derived DB price
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [listingId, shippingAddress]
+              properties:
+                listingId: { type: string }
+                shippingAddress: { type: string, example: "House 24, Banani, Dhaka" }
+      responses:
+        "201": { description: Order created }
+
+  /orders/my-orders:
+    get:
+      tags: [Orders]
+      summary: Get buyer's placed orders
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Buyer orders }
+
+  /orders/my-sales:
+    get:
+      tags: [Orders (Seller)]
+      summary: Get approved seller's incoming sales
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Seller sales }
+
+  /orders/admin/all:
+    get:
+      tags: [Orders (Admin)]
+      summary: List all orders with filters (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: All orders }
+
+  /orders/{id}:
+    get:
+      tags: [Orders]
+      summary: Get single order (buyer, seller, or admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Order details }
+        "403": { description: Forbidden }
+
+  /orders/{id}/status:
+    patch:
+      tags: [Orders]
+      summary: Transition order status based on role and state machine
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [shipped, delivered, cancelled, refunded] }
+      responses:
+        "200": { description: Status updated }
+
+  /payments/create-checkout-session:
+    post:
+      tags: [Payments]
+      summary: Create Stripe Checkout session from DB order amount
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId]
+              properties:
+                orderId: { type: string }
+      responses:
+        "201": { description: Session created }
+
+  /payments/verify:
+    post:
+      tags: [Payments]
+      summary: Verify Stripe Checkout session server-side and confirm order
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sessionId]
+              properties:
+                sessionId: { type: string }
+      responses:
+        "200": { description: Payment verified }
+
+  /payments/webhook:
+    post:
+      tags: [Payments]
+      summary: Stripe raw-body webhook endpoint (checkout.session.completed)
+      responses:
+        "200": { description: Webhook processed }
+
+  /payments/my-payments:
+    get:
+      tags: [Payments]
+      summary: Buyer payment history
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Payment history }
+
+  /payments/my-sales:
+    get:
+      tags: [Payments (Seller)]
+      summary: Seller sales payment history
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Seller payments }
+
+  /payments/admin/all:
+    get:
+      tags: [Payments (Admin)]
+      summary: All platform transactions (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Transactions ledger }
+
+  /reviews/testimonials:
+    get:
+      tags: [Reviews]
+      summary: Public top recent 4-5 star reviews
+      responses:
+        "200": { description: Testimonials list }
+
+  /reviews:
+    post:
+      tags: [Reviews]
+      summary: Submit one review for a delivered order
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, rating, comment]
+              properties:
+                orderId: { type: string }
+                rating: { type: integer, minimum: 1, maximum: 5, example: 5 }
+                comment: { type: string, example: "Exactly as described!" }
+      responses:
+        "201": { description: Review created }
+        "409": { description: Duplicate review for order }
+
+  /reviews/my-reviews:
+    get:
+      tags: [Reviews]
+      summary: Current user's submitted reviews
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: User reviews }
+
+  /reviews/seller/{sellerId}:
+    get:
+      tags: [Reviews]
+      summary: Public seller reviews and rating summary
+      parameters:
+        - in: path
+          name: sellerId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Seller reviews }
+
+  /reviews/listing/{listingId}:
+    get:
+      tags: [Reviews]
+      summary: Public listing reviews and rating summary
+      parameters:
+        - in: path
+          name: listingId
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Listing reviews }
+
+  /reviews/admin/all:
+    get:
+      tags: [Reviews (Admin)]
+      summary: List all reviews (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: All reviews }
+
+  /reviews/{id}:
+    delete:
+      tags: [Reviews (Admin)]
+      summary: Delete an abusive review (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Review deleted }
+
+  /analytics/public:
+    get:
+      tags: [Analytics]
+      summary: Public marketplace counts (listings, sellers, completed orders)
+      responses:
+        "200": { description: Public stats }
+
+  /analytics/user:
+    get:
+      tags: [Analytics]
+      summary: Buyer dashboard analytics
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: User analytics }
+
+  /analytics/seller:
+    get:
+      tags: [Analytics (Seller)]
+      summary: Approved seller analytics and monthly revenue trends
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Seller analytics }
+
+  /analytics/admin:
+    get:
+      tags: [Analytics (Admin)]
+      summary: Platform-wide MongoDB aggregation analytics (Admin only)
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Admin analytics }
+
+  /ai/assistant:
+    post:
+      tags: [AI Assistant]
+      summary: Chat with grounded Bechedaw Assistant (Gemini)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message: { type: string, example: "Used iPhone under 50,000 BDT in Dhaka" }
+                history:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      role: { type: string, enum: [user, model] }
+                      text: { type: string }
+      responses:
+        "200": { description: Grounded assistant reply + recommendedListings }
+
+  /notifications:
+    get:
+      tags: [Notifications]
+      summary: Get user's notifications and unread count
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: Notifications list }
+
+  /notifications/read-all:
+    patch:
+      tags: [Notifications]
+      summary: Mark all notifications as read
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      responses:
+        "200": { description: All marked as read }
+
+  /notifications/{id}/read:
+    patch:
+      tags: [Notifications]
+      summary: Mark single notification as read
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Marked as read }
+
+  /uploads:
+    post:
+      tags: [Uploads]
+      summary: Upload PNG, JPEG, WEBP, or PDF (max 5MB) to Cloudinary
+      security: [{ bearerAuth: [] }, { cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201": { description: File uploaded, returns { url } }

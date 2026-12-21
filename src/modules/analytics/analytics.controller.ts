@@ -37,7 +37,19 @@ const getAdminAnalytics = catchAsync(async (_req: Request, res: Response) => {
   });
 });
 
+const getPublicStats = catchAsync(async (_req: Request, res: Response) => {
+  const data = await analyticsService.getPublicStats();
+
+  sendResponse(res, {
+    success: true,
+    statusCode: 200,
+    message: "Public marketplace stats fetched successfully",
+    data,
+  });
+});
+
 export const analyticsController = {
+  getPublicStats,
   getUserAnalytics,
   getSellerAnalytics,
   getAdminAnalytics,

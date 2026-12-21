@@ -104,6 +104,8 @@ export const getDB = (): Db => {
   return database;
 };
 
+export const isDBConnected = (): boolean => database !== null;
+
 export const getMongoClient = (): MongoClient => {
   if (!client) {
     throw new Error("MongoClient not initialized. Call connectDB() first.");

@@ -1,8 +1,11 @@
 import { toNodeHandler } from "better-auth/node";
+import compression from "compression";
 import cors from "cors";
 import express, { Application, Request, Response } from "express";
 import { rateLimit } from "express-rate-limit";
 import helmet from "helmet";
+import morgan from "morgan";
+import { isDBConnected } from "./config/db";
 import { env } from "./config/env";
 import { getAuth } from "./lib/auth";
 import { globalErrorHandler, notFoundHandler } from "./middlewares";
@@ -12,8 +15,13 @@ import { sendResponse } from "./utils";
 
 const app: Application = express();
 
-// Security headers
+// Security headers & response compression
 app.use(helmet());
+app.use(compression());
+
+if (env.NODE_ENV === "development") {
+  app.use(morgan("dev"));
+}
 
 // Exact CORS origin matching CLIENT_URL with credentials enabled
 app.use(
@@ -83,14 +91,16 @@ app.use("/api", apiLimiter);
 
 // Health check route
 app.get("/api/health", (_req: Request, res: Response) => {
+  const dbStatus = isDBConnected() ? "connected" : "disconnected";
+
   sendResponse(res, {
     success: true,
     statusCode: 200,
     message: "Bechedaw.com API is running",
     data: {
       status: "ok",
-      environment: env.NODE_ENV,
       uptime: process.uptime(),
+      db: dbStatus,
       timestamp: new Date().toISOString(),
     },
   });

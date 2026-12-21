@@ -847,7 +847,31 @@ const getAdminAnalytics = async () => {
   };
 };
 
+const getPublicStats = async () => {
+  const [totalListings, totalSellers, completedOrders] = await Promise.all([
+    getListingsCollection().countDocuments({
+      status: { $in: ["approved", "active", "sold"] },
+      isDeleted: { $ne: true },
+    }),
+    getUsersCollection().countDocuments({
+      role: "seller",
+      sellerStatus: "approved",
+      isBanned: { $ne: true },
+    }),
+    getOrdersCollection().countDocuments({
+      status: "delivered",
+    }),
+  ]);
+
+  return {
+    totalListings,
+    totalSellers,
+    completedOrders,
+  };
+};
+
 export const analyticsService = {
+  getPublicStats,
   getUserAnalytics,
   getSellerAnalytics,
   getAdminAnalytics,

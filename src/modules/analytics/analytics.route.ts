@@ -8,6 +8,7 @@ import { analyticsController } from "./analytics.controller";
 
 const router = Router();
 
+router.get("/public", analyticsController.getPublicStats);
 router.get("/user", verifyAuth, analyticsController.getUserAnalytics);
 router.get(
   "/seller",

@@ -1,0 +1,205 @@
+{
+  "info": {
+    "name": "Bechedaw.com API",
+    "description": "Postman collection for Bechedaw.com Express.js + MongoDB Marketplace API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5000/api" },
+    { "key": "token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "GET Health Check",
+          "request": { "method": "GET", "url": "{{baseUrl}}/health" }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "POST Sign In (Email)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"buyer@bechedaw.com\",\n  \"password\": \"BuyerPassword123!\"\n}"
+            },
+            "url": "{{baseUrl}}/auth/sign-in/email"
+          }
+        },
+        {
+          "name": "GET JWT Token",
+          "request": { "method": "GET", "url": "{{baseUrl}}/auth/token" }
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "GET My Profile",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/users/me"
+          }
+        },
+        {
+          "name": "GET Wishlist",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/users/wishlist"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Categories",
+      "item": [
+        {
+          "name": "GET Active Categories",
+          "request": { "method": "GET", "url": "{{baseUrl}}/categories" }
+        }
+      ]
+    },
+    {
+      "name": "Listings",
+      "item": [
+        {
+          "name": "GET Browse Listings (Search & Filter)",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/listings?search=iPhone&sort=price_asc&page=1&limit=12"
+          }
+        },
+        {
+          "name": "GET Featured Listings",
+          "request": { "method": "GET", "url": "{{baseUrl}}/listings/featured" }
+        },
+        {
+          "name": "POST Create Listing (Seller)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"title\": \"Sony WH-1000XM5 Headphones\",\n  \"description\": \"Mint condition wireless ANC headphones with case.\",\n  \"images\": [\"https://images.unsplash.com/photo-1505740420928-5e560c06d30e?w=800\"],\n  \"price\": 24000,\n  \"categoryId\": \"<categoryId>\",\n  \"condition\": \"like-new\",\n  \"location\": \"Dhanmondi, Dhaka\"\n}"
+            },
+            "url": "{{baseUrl}}/listings"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Orders & Payments",
+      "item": [
+        {
+          "name": "POST Create Order",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"listingId\": \"<listingId>\",\n  \"shippingAddress\": \"House 24, Banani, Dhaka 1213\"\n}"
+            },
+            "url": "{{baseUrl}}/orders"
+          }
+        },
+        {
+          "name": "POST Create Stripe Checkout Session",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": \"<orderId>\"\n}"
+            },
+            "url": "{{baseUrl}}/payments/create-checkout-session"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Reviews",
+      "item": [
+        {
+          "name": "GET Testimonials",
+          "request": { "method": "GET", "url": "{{baseUrl}}/reviews/testimonials" }
+        },
+        {
+          "name": "POST Create Review",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{token}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderId\": \"<orderId>\",\n  \"rating\": 5,\n  \"comment\": \"Delivered safely and item matched description.\"\n}"
+            },
+            "url": "{{baseUrl}}/reviews"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Analytics & AI",
+      "item": [
+        {
+          "name": "GET Public Stats",
+          "request": { "method": "GET", "url": "{{baseUrl}}/analytics/public" }
+        },
+        {
+          "name": "GET Admin Analytics",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/analytics/admin"
+          }
+        },
+        {
+          "name": "POST Bechedaw Assistant",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"message\": \"Used iPhone under 50,000 BDT in Dhaka\"\n}"
+            },
+            "url": "{{baseUrl}}/ai/assistant"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Notifications & Uploads",
+      "item": [
+        {
+          "name": "GET My Notifications",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+            "url": "{{baseUrl}}/notifications"
+          }
+        }
+      ]
+    }
+  ]
+}

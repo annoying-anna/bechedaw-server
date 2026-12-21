@@ -1,13 +1,17 @@
 # Bechedaw.com — Server API
 
+[![Server CI](https://github.com/annoying-anna/bechedaw-server/actions/workflows/ci.yml/badge.svg)](https://github.com/annoying-anna/bechedaw-server/actions/workflows/ci.yml)
+
 > **Bechedaw.com — Community Buy & Sell Marketplace for Pre-Owned Goods**  
 > Modular Express.js + TypeScript + native MongoDB REST API powering verified seller onboarding, moderated listings, Stripe payments, MongoDB aggregation analytics, and the grounded Gemini AI shopping assistant.
 
-## Live URLs
+## Live URLs & API Docs
 - **Live Server API URL:** https://bechedaw-server-8p7d.onrender.com
 - **Live Client Site URL:** https://bechedaw-client-pi.vercel.app
 - **Health Check:** https://bechedaw-server-8p7d.onrender.com/api/health
 - **Stripe Webhook Endpoint:** https://bechedaw-server-8p7d.onrender.com/api/payments/webhook
+- **OpenAPI 3.0 Spec:** [docs/openapi.yaml](./docs/openapi.yaml)
+- **Postman Collection:** [docs/bechedaw.postman_collection.json](./docs/bechedaw.postman_collection.json)
 
 ## Purpose
 Informal social-media buy-and-sell groups lack seller verification, structured search, secure online payment, and moderation oversight. This backend provides a centralized, role-based marketplace API with strict authentication, server-side pricing/verification, audit-friendly seller approvals, and real-time analytics.
