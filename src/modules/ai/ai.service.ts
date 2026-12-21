@@ -41,6 +41,12 @@ const STOP_WORDS = new Set([
   "i",
   "me",
   "my",
+  "we",
+  "us",
+  "our",
+  "you",
+  "your",
+  "yours",
   "need",
   "want",
   "looking",
@@ -48,6 +54,10 @@ const STOP_WORDS = new Set([
   "search",
   "show",
   "give",
+  "see",
+  "tell",
+  "list",
+  "browse",
   "for",
   "to",
   "of",
@@ -55,6 +65,8 @@ const STOP_WORDS = new Set([
   "on",
   "at",
   "with",
+  "about",
+  "from",
   "under",
   "below",
   "less",
@@ -71,18 +83,46 @@ const STOP_WORDS = new Set([
   "taka",
   "is",
   "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "do",
+  "does",
+  "did",
+  "have",
+  "has",
+  "had",
   "can",
-  "you",
+  "could",
+  "would",
+  "should",
+  "will",
   "please",
   "any",
+  "all",
+  "everything",
+  "some",
+  "many",
+  "much",
+  "total",
+  "count",
+  "number",
+  "there",
+  "here",
+  "these",
+  "those",
   "good",
   "best",
   "cheap",
   "available",
+  "currently",
   "how",
   "what",
-  "do",
-  "does",
+  "which",
+  "where",
+  "who",
+  "when",
   "buy",
   "sell",
   "used",
@@ -96,6 +136,17 @@ const STOP_WORDS = new Set([
   "items",
   "listing",
   "listings",
+  "category",
+  "categories",
+  "hi",
+  "hello",
+  "hey",
+  "thanks",
+  "thank",
+  "ok",
+  "okay",
+  "help",
+  "ikneed",
 ]);
 
 const parseNumber = (raw: string): number | undefined => {
@@ -167,14 +218,41 @@ const fetchGroundedContext = async (message: string) => {
     .toArray();
 
   const categoryNameById = new Map<string, string>();
+  const matchedCategoryIds: string[] = [];
+  const lowerMessage = message.toLowerCase();
+
   for (const cat of categories) {
-    categoryNameById.set(String(cat._id), cat.name);
+    const idStr = String(cat._id);
+    categoryNameById.set(idStr, cat.name);
+    const catLower = cat.name.toLowerCase();
+    if (
+      lowerMessage.includes(catLower) ||
+      intent.keywords.some((kw) => catLower.includes(kw) && kw.length >= 4)
+    ) {
+      matchedCategoryIds.push(idStr);
+    }
   }
 
   const baseFilter: Filter<IListing> = {
     status: { $in: ["approved", "active"] },
     isDeleted: { $ne: true },
   };
+
+  const listingsCol = getListingsCollection();
+  const [totalActiveCount, categoryCountsRaw] = await Promise.all([
+    listingsCol.countDocuments(baseFilter),
+    listingsCol
+      .aggregate<{ _id: string; count: number }>([
+        { $match: baseFilter },
+        { $group: { _id: "$categoryId", count: { $sum: 1 } } },
+      ])
+      .toArray(),
+  ]);
+
+  const countByCategoryId = new Map<string, number>();
+  for (const row of categoryCountsRaw) {
+    countByCategoryId.set(String(row._id), row.count);
+  }
 
   const andConditions: Filter<IListing>[] = [baseFilter];
 
@@ -195,16 +273,24 @@ const fetchGroundedContext = async (message: string) => {
     });
   }
 
-  if (intent.keywords.length > 0) {
+  if (matchedCategoryIds.length > 0) {
+    andConditions.push({ categoryId: { $in: matchedCategoryIds } });
+  }
+
+  const nonCategoryKeywords = intent.keywords.filter(
+    (kw) =>
+      !categories.some((c) => c.name.toLowerCase().includes(kw) && kw.length >= 4)
+  );
+
+  if (nonCategoryKeywords.length > 0) {
     const keywordOr: Filter<IListing>[] = [];
-    for (const kw of intent.keywords) {
-      const rx = new RegExp(escapeRegex(kw), "i");
+    for (const kw of nonCategoryKeywords) {
+      const rx = new RegExp(`\\b${escapeRegex(kw)}`, "i");
       keywordOr.push({ title: rx }, { description: rx });
     }
     andConditions.push({ $or: keywordOr });
   }
 
-  const listingsCol = getListingsCollection();
   const specificFilter: Filter<IListing> =
     andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
 
@@ -214,13 +300,17 @@ const fetchGroundedContext = async (message: string) => {
     .limit(10)
     .toArray();
 
-  const exactMatchFound = matchedListings.length > 0 && intent.keywords.length +
-    (intent.condition ? 1 : 0) +
-    (intent.location ? 1 : 0) +
-    (intent.minPrice !== undefined || intent.maxPrice !== undefined ? 1 : 0) > 0;
+  const hasSpecificCriteria =
+    nonCategoryKeywords.length > 0 ||
+    matchedCategoryIds.length > 0 ||
+    Boolean(intent.condition) ||
+    Boolean(intent.location) ||
+    intent.minPrice !== undefined ||
+    intent.maxPrice !== undefined;
+
+  const exactMatchFound = matchedListings.length > 0 && hasSpecificCriteria;
 
   if (matchedListings.length === 0) {
-    // Provide up to 8 real recent/popular listings so the model can still be helpful without hallucinating
     matchedListings = await listingsCol
       .find(baseFilter)
       .sort({ isFeatured: -1, views: -1, createdAt: -1 })
@@ -245,10 +335,12 @@ const fetchGroundedContext = async (message: string) => {
   }));
 
   return {
+    totalActiveCount,
     categories: categories.map((c) => ({
       id: String(c._id),
       name: c.name,
       description: c.description,
+      activeListingsCount: countByCategoryId.get(String(c._id)) ?? 0,
     })),
     groundedListings,
     exactMatchFound,
@@ -256,32 +348,39 @@ const fetchGroundedContext = async (message: string) => {
 };
 
 const buildSystemInstruction = (
-  categories: Array<{ name: string; description: string }>,
+  totalActiveCount: number,
+  categories: Array<{
+    name: string;
+    description: string;
+    activeListingsCount: number;
+  }>,
   listings: GroundedListing[],
   exactMatchFound: boolean
 ): string => {
   return [
-    "You are Bechedaw Assistant, the official AI shopping assistant for Bechedaw.com, a trusted community marketplace for pre-owned goods.",
+    "You are Bechedaw Assistant, the official AI shopping assistant for Bechedaw.com, a trusted community marketplace for pre-owned goods in Bangladesh.",
     "STRICT GROUNDING RULES:",
+    `- Total active approved listings currently on Bechedaw.com: ${totalActiveCount}.`,
     "- ONLY recommend listings from the AVAILABLE LISTINGS JSON below.",
     "- NEVER invent, fabricate, or assume listings, prices, stock, or seller contact details.",
     "- Prices are in BDT. Always quote the exact price, condition, and location from the provided data.",
+    "- If the user asks how many products exist or wants to see everything, state the exact total count and category breakdown, highlight top items below, and guide them to /listings to browse all items.",
     "- If no listing in AVAILABLE LISTINGS fits what the user asked for, clearly say so and suggest adjusting their price range, condition, location, or browsing the listed categories.",
     exactMatchFound
       ? "- The listings below matched the user's query criteria."
-      : "- Note: No exact database match was found for the user's filters; the listings below are alternative active listings currently on the platform.",
+      : "- Note: No exact filter match was found; the listings below are top active listings currently on the platform.",
     "",
     "PLATFORM KNOWLEDGE (FAQ):",
     "- Conditions: new, like-new, used, refurbished.",
     "- Buying flow: Browse approved listings -> Place order -> Complete secure online payment via Stripe -> Seller ships item -> Buyer marks order as delivered -> Buyer may leave one review per delivered order.",
-    "- Selling flow: Register with role 'Sell' (starts pending) or apply via Become a Seller -> Admin reviews and approves -> Approved sellers create listings (submitted as pending until admin approves).",
+    "- Selling flow: Register with 'I want to Sell' (starts pending) or apply via Become a Seller -> Admin reviews and approves -> Approved sellers create listings (submitted as pending until admin approves).",
     "- Safety: Never share API keys or private user data; encourage payments strictly through Bechedaw.com's Stripe checkout.",
     "",
     "RESPONSE STYLE:",
     "- Be friendly, concise, and practical.",
     "- Reference exact listing titles when recommending items so the UI can highlight matching cards.",
     "",
-    `ACTIVE CATEGORIES:\n${JSON.stringify(categories)}`,
+    `ACTIVE CATEGORIES WITH COUNTS:\n${JSON.stringify(categories)}`,
     "",
     `AVAILABLE LISTINGS:\n${JSON.stringify(listings)}`,
   ].join("\n");
@@ -289,18 +388,51 @@ const buildSystemInstruction = (
 
 const buildGroundedFallbackReply = (
   message: string,
-  categories: Array<{ name: string; description: string }>,
+  totalActiveCount: number,
+  categories: Array<{
+    name: string;
+    description: string;
+    activeListingsCount: number;
+  }>,
   listings: GroundedListing[],
   exactMatchFound: boolean
 ): string => {
   const lower = message.toLowerCase();
+  const categoryBreakdown = categories
+    .map((c) => `${c.name} (${c.activeListingsCount})`)
+    .join(", ");
+
+  if (/^(hi|hello|hey|salam|assalamu)/i.test(lower.trim())) {
+    return `Hello! Welcome to Bechedaw.com. We currently have ${totalActiveCount} verified pre-owned listings across ${categories.length} categories (${categoryBreakdown}). Ask me to find items by budget, condition, or city — or ask how buying, Stripe payments, or seller approval works!`;
+  }
+
+  if (
+    /\b(how\s+many|total|all\s+products|all\s+listings|everything|ikneed\s+all|need\s+all|show\s+all)\b/i.test(
+      lower
+    )
+  ) {
+    const top = listings.slice(0, 6);
+    const lines = top.map(
+      (item) =>
+        `• ${item.title} — ${item.price.toLocaleString("en-US")} BDT (${item.condition}, ${item.location})`
+    );
+    return `Bechedaw.com currently has ${totalActiveCount} active approved listings across ${categories.length} categories: ${categoryBreakdown}.\n\nHere are ${top.length} featured & popular picks right now (visit Browse Listings to filter all ${totalActiveCount}):\n\n${lines.join("\n")}`;
+  }
+
+  if (/\b(categor(y|ies)|departments|what\s+do\s+you\s+sell)\b/i.test(lower)) {
+    return `We have ${categories.length} active categories totaling ${totalActiveCount} listings: ${categoryBreakdown}. Tell me which category and budget you're shopping for!`;
+  }
 
   if (/\b(seller|sell|apply|approval|verify|verified)\b/.test(lower)) {
-    return "To become a verified seller on Bechedaw.com, register with the 'I want to Sell' option or submit an application on the Become a Seller page. Once an admin approves your seller account, you can create listings (which go live after admin moderation).";
+    return "To become a verified seller on Bechedaw.com, register with 'I want to Sell' or submit an application on the Become a Seller page. Once an admin approves your seller account, you can create listings (which go live after admin moderation).";
   }
 
   if (/\b(stripe|pay|payment|checkout|refund|protection)\b/.test(lower)) {
     return "All online purchases on Bechedaw.com use Stripe Checkout with server-side verification and duplicate-payment protection. After payment succeeds, your order is confirmed and the listing is marked sold; once delivered, you can mark it delivered and leave a verified review.";
+  }
+
+  if (/\b(how\s+to\s+buy|order|shipping|deliver|review|safe|trust)\b/.test(lower)) {
+    return "Buying on Bechedaw.com is simple: 1) Browse approved listings, 2) Place an order & pay securely via Stripe Checkout, 3) Track shipment from your dashboard and mark as delivered when received, 4) Leave one verified review per delivered order.";
   }
 
   if (listings.length > 0) {
@@ -311,12 +443,11 @@ const buildGroundedFallbackReply = (
     );
     const intro = exactMatchFound
       ? "Here are matching pre-owned listings currently available on Bechedaw.com:"
-      : "I couldn't find an exact match for every filter, but here are active listings currently available on Bechedaw.com:";
+      : `I couldn't find an exact match for every filter, but here are ${top.length} of our ${totalActiveCount} active listings on Bechedaw.com:`;
     return `${intro}\n\n${lines.join("\n")}`;
   }
 
-  const catNames = categories.map((c) => c.name).join(", ");
-  return `No matching active listings were found right now. Try broadening your budget or location, or browse our categories: ${catNames || "Electronics, Furniture, Vehicles, Books, Fashion, Home Appliances"}.`;
+  return `We currently have ${totalActiveCount} active listings across ${categoryBreakdown || "multiple categories"}. Try broadening your budget or location, or visit Browse Listings to explore all items.`;
 };
 
 const askAssistant = async (
@@ -324,7 +455,7 @@ const askAssistant = async (
   history: ChatHistoryMessage[] = []
 ) => {
   const ai = getGeminiClient();
-  const { categories, groundedListings, exactMatchFound } =
+  const { totalActiveCount, categories, groundedListings, exactMatchFound } =
     await fetchGroundedContext(message);
 
   let reply = "";
@@ -332,6 +463,7 @@ const askAssistant = async (
 
   try {
     const systemInstruction = buildSystemInstruction(
+      totalActiveCount,
       categories,
       groundedListings,
       exactMatchFound
@@ -365,6 +497,7 @@ const askAssistant = async (
     usedFallback = true;
     reply = buildGroundedFallbackReply(
       message,
+      totalActiveCount,
       categories,
       groundedListings,
       exactMatchFound
@@ -374,6 +507,7 @@ const askAssistant = async (
   if (!reply) {
     reply = buildGroundedFallbackReply(
       message,
+      totalActiveCount,
       categories,
       groundedListings,
       exactMatchFound
@@ -390,7 +524,7 @@ const askAssistant = async (
     mentioned.length > 0
       ? mentioned.slice(0, 6)
       : exactMatchFound || usedFallback
-        ? groundedListings.slice(0, 4)
+        ? groundedListings.slice(0, 6)
         : [];
 
   return {
