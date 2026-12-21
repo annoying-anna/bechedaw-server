@@ -4,9 +4,10 @@
 > Modular Express.js + TypeScript + native MongoDB REST API powering verified seller onboarding, moderated listings, Stripe payments, MongoDB aggregation analytics, and the grounded Gemini AI shopping assistant.
 
 ## Live URLs
-- **Live Server API URL:** `<paste-deployed-server-url-here>`
-- **Live Client Site URL:** `<paste-deployed-client-url-here>`
-- **Health Check:** `GET /api/health`
+- **Live Server API URL:** https://bechedaw-server-8p7d.onrender.com
+- **Live Client Site URL:** https://bechedaw-client-pi.vercel.app
+- **Health Check:** https://bechedaw-server-8p7d.onrender.com/api/health
+- **Stripe Webhook Endpoint:** https://bechedaw-server-8p7d.onrender.com/api/payments/webhook
 
 ## Purpose
 Informal social-media buy-and-sell groups lack seller verification, structured search, secure online payment, and moderation oversight. This backend provides a centralized, role-based marketplace API with strict authentication, server-side pricing/verification, audit-friendly seller approvals, and real-time analytics.
@@ -23,14 +24,21 @@ Informal social-media buy-and-sell groups lack seller verification, structured s
 - **Cloudinary File Uploads** — Authenticated memory-buffered uploads (`POST /api/uploads`, max 5MB, `PNG/JPEG/WEBP/PDF`).
 - **Security Hardening** — `helmet`, tiered `express-rate-limit` (stricter on `/api/auth` and `/api/ai`), exact `CLIENT_URL` CORS with credentials, and Zod v4 validation across modules.
 
-## Test Credentials (Dev Seed Defaults)
-Populated idempotently by running `npm run seed` (overridable via `.env`):
+## Test Credentials (Seeded Accounts)
+Populated idempotently by running `npm run seed` (configured via Render / `.env` seed variables):
 
 | Role | Email | Password | Status |
 | --- | --- | --- | --- |
-| **Admin** | `admin@bechedaw.com` | `Admin123` | Active |
-| **Approved Seller** | `seller@bechedaw.com` | `Seller123` | `approved` |
-| **Buyer (`user`)** | `buyer@bechedaw.com` | `Buyer123` | Active |
+| **Admin** | `admin@bechedaw.com` | `AdminPassword123!` | Active |
+| **Approved Seller** | `seller@bechedaw.com` | `SellerPassword123!` | `approved` |
+| **Buyer (`user`)** | `buyer@bechedaw.com` | `BuyerPassword123!` | Active |
+
+## Deployment (Render)
+- **Host:** Render Web Service (`bechedaw-server`)
+- **Build Command:** `npm install --include=dev && npm run build`
+- **Start Command:** `npm start`
+- **Node.js Version:** `24.24.0`
+- **Database:** MongoDB Atlas (`bechedaw` database, indexes ensured on startup)
 
 ## Project Structure
 ```text
