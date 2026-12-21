@@ -15,6 +15,9 @@ import { sendResponse } from "./utils";
 
 const app: Application = express();
 
+// Trust first proxy (Render / Vercel) so req.ip and rate limiters use real client IP
+app.set("trust proxy", 1);
+
 // Security headers & response compression
 app.use(helmet());
 app.use(compression());
@@ -31,16 +34,29 @@ app.use(
   })
 );
 
-// Rate limiters
-const authLimiter = rateLimit({
+// Rate limiters (all use req.ip after trust proxy)
+const authCredentialLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 50,
+  max: 20,
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: {
     success: false,
     statusCode: 429,
-    message: "Too many authentication requests. Please try again later.",
+    message:
+      "Too many sign-in or registration attempts. Please wait 15 minutes and try again.",
+  },
+});
+
+const authSessionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 600,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    statusCode: 429,
+    message: "Too many session requests. Please try again shortly.",
   },
 });
 
@@ -70,7 +86,9 @@ const apiLimiter = rateLimit({
 });
 
 // BetterAuth handler MUST be mounted BEFORE express.json() (Express 5 wildcard syntax)
-app.all("/api/auth/*splat", authLimiter, (req: Request, res: Response) => {
+app.post("/api/auth/sign-in/*splat", authCredentialLimiter);
+app.post("/api/auth/sign-up/*splat", authCredentialLimiter);
+app.all("/api/auth/*splat", authSessionLimiter, (req: Request, res: Response) => {
   return toNodeHandler(getAuth())(req, res);
 });
 
