@@ -6,7 +6,7 @@ import {
 } from "../../config";
 import { getGeminiClient } from "../../lib/gemini";
 import type { IListing, ListingCondition } from "../listings/listings.interface";
-import { ApiError, escapeRegex } from "../../utils";
+import { escapeRegex } from "../../utils";
 
 interface ChatHistoryMessage {
   role: "user" | "model";
@@ -287,6 +287,38 @@ const buildSystemInstruction = (
   ].join("\n");
 };
 
+const buildGroundedFallbackReply = (
+  message: string,
+  categories: Array<{ name: string; description: string }>,
+  listings: GroundedListing[],
+  exactMatchFound: boolean
+): string => {
+  const lower = message.toLowerCase();
+
+  if (/\b(seller|sell|apply|approval|verify|verified)\b/.test(lower)) {
+    return "To become a verified seller on Bechedaw.com, register with the 'I want to Sell' option or submit an application on the Become a Seller page. Once an admin approves your seller account, you can create listings (which go live after admin moderation).";
+  }
+
+  if (/\b(stripe|pay|payment|checkout|refund|protection)\b/.test(lower)) {
+    return "All online purchases on Bechedaw.com use Stripe Checkout with server-side verification and duplicate-payment protection. After payment succeeds, your order is confirmed and the listing is marked sold; once delivered, you can mark it delivered and leave a verified review.";
+  }
+
+  if (listings.length > 0) {
+    const top = listings.slice(0, 4);
+    const lines = top.map(
+      (item) =>
+        `• ${item.title} — ${item.price.toLocaleString("en-US")} BDT (${item.condition}, ${item.location})`
+    );
+    const intro = exactMatchFound
+      ? "Here are matching pre-owned listings currently available on Bechedaw.com:"
+      : "I couldn't find an exact match for every filter, but here are active listings currently available on Bechedaw.com:";
+    return `${intro}\n\n${lines.join("\n")}`;
+  }
+
+  const catNames = categories.map((c) => c.name).join(", ");
+  return `No matching active listings were found right now. Try broadening your budget or location, or browse our categories: ${catNames || "Electronics, Furniture, Vehicles, Books, Fashion, Home Appliances"}.`;
+};
+
 const askAssistant = async (
   message: string,
   history: ChatHistoryMessage[] = []
@@ -295,25 +327,27 @@ const askAssistant = async (
   const { categories, groundedListings, exactMatchFound } =
     await fetchGroundedContext(message);
 
-  const systemInstruction = buildSystemInstruction(
-    categories,
-    groundedListings,
-    exactMatchFound
-  );
-
-  const contents = [
-    ...history.map((item) => ({
-      role: item.role,
-      parts: [{ text: item.text }],
-    })),
-    {
-      role: "user" as const,
-      parts: [{ text: message }],
-    },
-  ];
-
   let reply = "";
+  let usedFallback = false;
+
   try {
+    const systemInstruction = buildSystemInstruction(
+      categories,
+      groundedListings,
+      exactMatchFound
+    );
+
+    const contents = [
+      ...history.map((item) => ({
+        role: item.role,
+        parts: [{ text: item.text }],
+      })),
+      {
+        role: "user" as const,
+        parts: [{ text: message }],
+      },
+    ];
+
     const response = await ai.models.generateContent({
       model: env.GEMINI_MODEL,
       contents,
@@ -323,16 +357,27 @@ const askAssistant = async (
       },
     });
     reply = (response.text || "").trim();
-  } catch {
-    throw new ApiError(
-      502,
-      "Bechedaw Assistant is temporarily unavailable. Please try again later."
+  } catch (err) {
+    console.warn(
+      "[Bechedaw Assistant] Gemini unavailable, using grounded DB fallback:",
+      err instanceof Error ? err.message : err
+    );
+    usedFallback = true;
+    reply = buildGroundedFallbackReply(
+      message,
+      categories,
+      groundedListings,
+      exactMatchFound
     );
   }
 
   if (!reply) {
-    reply =
-      "I couldn't generate a response right now. Please try rephrasing your question or browse our active listings.";
+    reply = buildGroundedFallbackReply(
+      message,
+      categories,
+      groundedListings,
+      exactMatchFound
+    );
   }
 
   // Only return real DB listings; prioritize those explicitly mentioned in the AI reply
@@ -344,7 +389,7 @@ const askAssistant = async (
   const recommendedListings =
     mentioned.length > 0
       ? mentioned.slice(0, 6)
-      : exactMatchFound
+      : exactMatchFound || usedFallback
         ? groundedListings.slice(0, 4)
         : [];
 
