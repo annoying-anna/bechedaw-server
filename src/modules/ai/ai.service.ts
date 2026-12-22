@@ -149,29 +149,83 @@ const STOP_WORDS = new Set([
   "ikneed",
 ]);
 
+// Product keyword synonyms so natural queries ("phone") match catalog titles ("iPhone").
+const KEYWORD_SYNONYMS: Record<string, string[]> = {
+  phone: ["phone", "iphone", "smartphone", "mobile"],
+  smartphone: ["smartphone", "phone", "iphone", "mobile"],
+  mobile: ["mobile", "phone", "iphone"],
+  iphone: ["iphone", "phone", "smartphone"],
+  laptop: ["laptop", "macbook", "notebook"],
+  macbook: ["macbook", "laptop"],
+  computer: ["computer", "laptop", "macbook", "pc"],
+  pc: ["pc", "laptop", "computer", "macbook"],
+  bike: ["bike", "motorcycle", "yamaha", "suzuki", "honda", "bajaj"],
+  motorcycle: ["motorcycle", "bike", "yamaha", "suzuki", "honda", "bajaj"],
+  tv: ["tv", "television", "smart tv"],
+  television: ["television", "tv"],
+  camera: ["camera", "dslr", "mirrorless"],
+  headphone: ["headphone", "headphones", "earphone", "earphones", "airpods"],
+  headphones: ["headphones", "headphone", "earphone", "earphones", "airpods"],
+  earphone: ["earphone", "earphones", "headphone", "headphones", "airpods"],
+  watch: ["watch", "smartwatch"],
+  fridge: ["fridge", "refrigerator"],
+  refrigerator: ["refrigerator", "fridge"],
+  ac: ["ac", "air conditioner"],
+  sofa: ["sofa", "couch"],
+  book: ["book", "books", "textbook", "novel"],
+  books: ["books", "book", "textbook", "novel"],
+  shoe: ["shoe", "shoes", "sneaker", "sneakers"],
+  shoes: ["shoes", "shoe", "sneaker", "sneakers"],
+};
+
+const expandKeywordTerms = (keyword: string): string[] => {
+  const direct = KEYWORD_SYNONYMS[keyword];
+  if (direct) return Array.from(new Set([keyword, ...direct]));
+  for (const [key, terms] of Object.entries(KEYWORD_SYNONYMS)) {
+    if (key.endsWith("s") && key.slice(0, -1) === keyword) {
+      return Array.from(new Set([keyword, ...terms]));
+    }
+  }
+  return [keyword];
+};
+
 const parseNumber = (raw: string): number | undefined => {
   const cleaned = raw.replace(/,/g, "");
   const num = Number(cleaned);
   return Number.isFinite(num) && num >= 0 ? num : undefined;
 };
 
+const normalizeBudgetShorthand = (text: string): string =>
+  text.replace(/\b(\d+(?:\.\d+)?)\s*k\b/gi, (_match, value: string) =>
+    String(Math.round(Number(value) * 1000))
+  );
+
 const extractSearchIntent = (message: string): ExtractedSearchIntent => {
-  const lower = message.toLowerCase();
+  const lower = normalizeBudgetShorthand(message.toLowerCase());
   const intent: ExtractedSearchIntent = { keywords: [] };
 
   // Price extraction
   const maxMatch = lower.match(
-    /(?:under|below|less\s+than|max|up\s+to|<=)\s*([\d,]+)/i
+    /(?:under|below|less\s+than|max|up\s+to|within|<=)\s*(?:bdt|tk|taka)?\s*([\d,]+)/i
   );
   if (maxMatch?.[1]) {
     intent.maxPrice = parseNumber(maxMatch[1]);
   }
 
   const minMatch = lower.match(
-    /(?:over|above|more\s+than|min|at\s+least|>=)\s*([\d,]+)/i
+    /(?:over|above|more\s+than|min|at\s+least|from|>=)\s*(?:bdt|tk|taka)?\s*([\d,]+)/i
   );
   if (minMatch?.[1]) {
     intent.minPrice = parseNumber(minMatch[1]);
+  }
+
+  // Support ranges like "between 20,000 and 40,000"
+  const rangeMatch = lower.match(
+    /(?:between|from)\s*([\d,]+)\s*(?:and|to|-)\s*([\d,]+)/i
+  );
+  if (rangeMatch?.[1] && rangeMatch?.[2]) {
+    intent.minPrice = parseNumber(rangeMatch[1]);
+    intent.maxPrice = parseNumber(rangeMatch[2]);
   }
 
   // Condition extraction
@@ -190,7 +244,14 @@ const extractSearchIntent = (message: string): ExtractedSearchIntent => {
     /\b(?:in|at|near)\s+([A-Za-z][A-Za-z\s]{1,25}?)(?=\s+(?:under|below|over|above|for|with|and|or)\b|[,.!?]|$)/i
   );
   if (locMatch?.[1]) {
-    intent.location = locMatch[1].trim();
+    const candidate = locMatch[1].trim();
+    const isConditionPhrase =
+      /\b(good|bad|working|excellent|mint|condition|new|used|like|perfect|great)\b/i.test(
+        candidate
+      );
+    if (!isConditionPhrase) {
+      intent.location = candidate;
+    }
   }
 
   // Extract keywords
@@ -285,7 +346,9 @@ const fetchGroundedContext = async (message: string) => {
   if (nonCategoryKeywords.length > 0) {
     const keywordOr: Filter<IListing>[] = [];
     for (const kw of nonCategoryKeywords) {
-      const rx = new RegExp(`\\b${escapeRegex(kw)}`, "i");
+      const terms = expandKeywordTerms(kw);
+      const pattern = terms.map((term) => escapeRegex(term)).join("|");
+      const rx = new RegExp(`(?:^|[^a-z0-9])(?:${pattern})`, "i");
       keywordOr.push({ title: rx }, { description: rx });
     }
     andConditions.push({ $or: keywordOr });
@@ -293,12 +356,6 @@ const fetchGroundedContext = async (message: string) => {
 
   const specificFilter: Filter<IListing> =
     andConditions.length === 1 ? andConditions[0] : { $and: andConditions };
-
-  let matchedListings = await listingsCol
-    .find(specificFilter)
-    .sort({ isFeatured: -1, views: -1, createdAt: -1 })
-    .limit(10)
-    .toArray();
 
   const hasSpecificCriteria =
     nonCategoryKeywords.length > 0 ||
@@ -308,9 +365,17 @@ const fetchGroundedContext = async (message: string) => {
     intent.minPrice !== undefined ||
     intent.maxPrice !== undefined;
 
+  let matchedListings = await listingsCol
+    .find(specificFilter)
+    .sort({ isFeatured: -1, views: -1, createdAt: -1 })
+    .limit(10)
+    .toArray();
+
   const exactMatchFound = matchedListings.length > 0 && hasSpecificCriteria;
 
-  if (matchedListings.length === 0) {
+  // For specific queries with no match, return an empty result so the assistant
+  // honestly says nothing matches instead of recommending unrelated/over-budget items.
+  if (matchedListings.length === 0 && !hasSpecificCriteria) {
     matchedListings = await listingsCol
       .find(baseFilter)
       .sort({ isFeatured: -1, views: -1, createdAt: -1 })
@@ -344,6 +409,8 @@ const fetchGroundedContext = async (message: string) => {
     })),
     groundedListings,
     exactMatchFound,
+    hasSpecificCriteria,
+    intent,
   };
 };
 
@@ -355,8 +422,16 @@ const buildSystemInstruction = (
     activeListingsCount: number;
   }>,
   listings: GroundedListing[],
-  exactMatchFound: boolean
+  exactMatchFound: boolean,
+  hasSpecificCriteria: boolean
 ): string => {
+  const matchingNote =
+    listings.length === 0 && hasSpecificCriteria
+      ? "- No listing currently matches the user's filters. AVAILABLE LISTINGS is empty: DO NOT recommend any listing. Say clearly that no exact match exists and suggest adjusting the budget, condition, location, or category."
+      : exactMatchFound
+        ? "- The listings below matched the user's query criteria."
+        : "- This is a general catalog/browsing query; the listings below are top active listings currently on the platform.";
+
   return [
     "You are Bechedaw Assistant, the official AI shopping assistant for Bechedaw.com, a trusted community marketplace for pre-owned goods in Bangladesh.",
     "STRICT GROUNDING RULES:",
@@ -365,10 +440,9 @@ const buildSystemInstruction = (
     "- NEVER invent, fabricate, or assume listings, prices, stock, or seller contact details.",
     "- Prices are in BDT. Always quote the exact price, condition, and location from the provided data.",
     "- If the user asks how many products exist or wants to see everything, state the exact total count and category breakdown, highlight top items below, and guide them to /listings to browse all items.",
+    "- Never recommend a listing that violates the user's stated budget, condition, or location filters. If no listing matches, say so honestly.",
     "- If no listing in AVAILABLE LISTINGS fits what the user asked for, clearly say so and suggest adjusting their price range, condition, location, or browsing the listed categories.",
-    exactMatchFound
-      ? "- The listings below matched the user's query criteria."
-      : "- Note: No exact filter match was found; the listings below are top active listings currently on the platform.",
+    matchingNote,
     "",
     "PLATFORM KNOWLEDGE (FAQ):",
     "- Conditions: new, like-new, used, refurbished.",
@@ -386,6 +460,21 @@ const buildSystemInstruction = (
   ].join("\n");
 };
 
+const describeFilters = (intent: ExtractedSearchIntent): string => {
+  const parts: string[] = [];
+  if (intent.condition) parts.push(intent.condition);
+  if (intent.minPrice !== undefined && intent.maxPrice !== undefined) {
+    parts.push(`${intent.minPrice.toLocaleString("en-US")}–${intent.maxPrice.toLocaleString("en-US")} BDT`);
+  } else if (intent.maxPrice !== undefined) {
+    parts.push(`under ${intent.maxPrice.toLocaleString("en-US")} BDT`);
+  } else if (intent.minPrice !== undefined) {
+    parts.push(`over ${intent.minPrice.toLocaleString("en-US")} BDT`);
+  }
+  if (intent.location) parts.push(`in ${intent.location}`);
+  if (intent.keywords.length > 0) parts.push(`matching "${intent.keywords.join(" ")}"`);
+  return parts.join(", ");
+};
+
 const buildGroundedFallbackReply = (
   message: string,
   totalActiveCount: number,
@@ -395,7 +484,9 @@ const buildGroundedFallbackReply = (
     activeListingsCount: number;
   }>,
   listings: GroundedListing[],
-  exactMatchFound: boolean
+  exactMatchFound: boolean,
+  hasSpecificCriteria: boolean,
+  intent: ExtractedSearchIntent
 ): string => {
   const lower = message.toLowerCase();
   const categoryBreakdown = categories
@@ -443,30 +534,60 @@ const buildGroundedFallbackReply = (
     );
     const intro = exactMatchFound
       ? "Here are matching pre-owned listings currently available on Bechedaw.com:"
-      : `I couldn't find an exact match for every filter, but here are ${top.length} of our ${totalActiveCount} active listings on Bechedaw.com:`;
+      : `Here are ${top.length} featured & popular picks from our ${totalActiveCount} active listings on Bechedaw.com:`;
     return `${intro}\n\n${lines.join("\n")}`;
+  }
+
+  if (hasSpecificCriteria && listings.length === 0) {
+    const filterText = describeFilters(intent);
+    return `I couldn't find any active listing matching ${filterText ? `all of those filters (${filterText})` : "your filters"}. We currently have ${totalActiveCount} approved listings across ${categories.length} categories (${categoryBreakdown}). Try increasing your budget, choosing a different condition or location, or browse all listings at /listings.`;
   }
 
   return `We currently have ${totalActiveCount} active listings across ${categoryBreakdown || "multiple categories"}. Try broadening your budget or location, or visit Browse Listings to explore all items.`;
 };
+
+const GEMINI_FALLBACK_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-flash-lite-latest",
+  "gemini-3.1-flash-lite",
+  "gemini-flash-latest",
+];
 
 const askAssistant = async (
   message: string,
   history: ChatHistoryMessage[] = []
 ) => {
   const ai = getGeminiClient();
-  const { totalActiveCount, categories, groundedListings, exactMatchFound } =
-    await fetchGroundedContext(message);
+  const {
+    totalActiveCount,
+    categories,
+    groundedListings,
+    exactMatchFound,
+    hasSpecificCriteria,
+    intent,
+  } = await fetchGroundedContext(message);
 
   let reply = "";
   let usedFallback = false;
+
+  const fallbackReply = () =>
+    buildGroundedFallbackReply(
+      message,
+      totalActiveCount,
+      categories,
+      groundedListings,
+      exactMatchFound,
+      hasSpecificCriteria,
+      intent
+    );
 
   try {
     const systemInstruction = buildSystemInstruction(
       totalActiveCount,
       categories,
       groundedListings,
-      exactMatchFound
+      exactMatchFound,
+      hasSpecificCriteria
     );
 
     const contents = [
@@ -480,15 +601,45 @@ const askAssistant = async (
       },
     ];
 
-    const response = await ai.models.generateContent({
-      model: env.GEMINI_MODEL,
-      contents,
-      config: {
-        systemInstruction,
-        temperature: 0.4,
-      },
-    });
-    reply = (response.text || "").trim();
+    const modelCandidates = Array.from(
+      new Set(
+        [env.GEMINI_MODEL, ...GEMINI_FALLBACK_MODELS].filter(
+          (model): model is string => Boolean(model)
+        )
+      )
+    );
+
+    let lastError: unknown;
+    for (const model of modelCandidates) {
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            systemInstruction,
+            temperature: 0.4,
+          },
+        });
+        const text = (response.text || "").trim();
+        if (text) {
+          reply = text;
+          break;
+        }
+      } catch (err) {
+        lastError = err;
+        const reason = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[Bechedaw Assistant] Gemini model "${model}" failed, trying next:`,
+          reason
+        );
+      }
+    }
+
+    if (!reply) {
+      throw lastError instanceof Error
+        ? lastError
+        : new Error("Gemini returned an empty response");
+    }
   } catch (err) {
     const safeReason =
       err instanceof Error ? err.message : "Gemini request failed";
@@ -497,24 +648,12 @@ const askAssistant = async (
       safeReason
     );
     usedFallback = true;
-    reply = buildGroundedFallbackReply(
-      message,
-      totalActiveCount,
-      categories,
-      groundedListings,
-      exactMatchFound
-    );
+    reply = fallbackReply();
   }
 
   if (!reply) {
     usedFallback = true;
-    reply = buildGroundedFallbackReply(
-      message,
-      totalActiveCount,
-      categories,
-      groundedListings,
-      exactMatchFound
-    );
+    reply = fallbackReply();
   }
 
   // Only return real DB listings; prioritize those explicitly mentioned in the AI reply
@@ -526,7 +665,7 @@ const askAssistant = async (
   const recommendedListings =
     mentioned.length > 0
       ? mentioned.slice(0, 6)
-      : exactMatchFound || usedFallback
+      : exactMatchFound || !hasSpecificCriteria
         ? groundedListings.slice(0, 6)
         : [];
 

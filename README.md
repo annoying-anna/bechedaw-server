@@ -34,7 +34,7 @@ Informal social-media buy-and-sell groups lack seller verification, structured s
 - **Orders & Secure Stripe Checkout** — Server-derived order amounts, unpaid order reuse & buyer cancellation, strict role-based status transitions, raw-body Stripe webhook (`/api/payments/webhook`), idempotent `fulfillPaidSession` with atomic listing sold claim & auto-refund on concurrency race, and admin Stripe refunds.
 - **Verified Post-Delivery Reviews & Testimonials** — One review per delivered order (`409` duplicate protection), aggregated seller/listing rating summaries, and public `GET /api/reviews/testimonials`.
 - **MongoDB Aggregation Analytics (Challenge 4)** — User, Seller, and Admin dashboard statistics computed strictly using MongoDB aggregation pipelines (`$match`, `$group`, `$project`, `$lookup`, `$sort`, `$facet`).
-- **Bechedaw AI Shopping Assistant (Challenge 1)** — Grounded Google Gemini (`@google/genai`) assistant (`POST /api/ai/assistant`) that queries live approved listings/categories before replying and never invents products or prices. If Gemini fails or is unavailable, it automatically falls back to grounded MongoDB catalog answers and returns `source: "gemini" | "fallback"` in the response.
+- **Bechedaw AI Shopping Assistant (Challenge 1)** — Grounded Google Gemini (`@google/genai`) assistant (`POST /api/ai/assistant`) that queries live approved listings/categories before replying and never invents products or prices. It parses natural-language budget, condition, location, and product synonyms (e.g. "phone" matches iPhone listings), enforces stated filters strictly, and retries supported Gemini models automatically if the configured model is unavailable. If Gemini fails entirely, it falls back to a filter-aware grounded MongoDB answer (honestly reporting when no listing matches instead of showing unrelated items) and returns `source: "gemini" | "fallback"` in the response.
 - **In-App Notifications** — Dedicated `notifications` collection with auto-triggers for listing moderation, seller approvals, order placement, payments, and order status updates.
 - **Cloudinary File Uploads** — Authenticated memory-buffered uploads (`POST /api/uploads`, max 5MB, `PNG/JPEG/WEBP/PDF`).
 - **Security Hardening** — `helmet`, tiered `express-rate-limit` (stricter on `/api/auth` and `/api/ai`), exact `CLIENT_URL` CORS with credentials, and Zod v4 validation across modules.
@@ -110,7 +110,7 @@ Copy `.env.example` to `.env` and fill in your values:
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret (`whsec_...`) |
 | `STRIPE_CURRENCY` | Checkout currency (default `bdt`) |
 | `GEMINI_API_KEY` | Google Gemini API key (backend only) |
-| `GEMINI_MODEL` | Gemini model name (default `gemini-2.5-flash`) |
+| `GEMINI_MODEL` | Gemini model name (default `gemini-3.5-flash-lite`; the server also retries supported fallback Gemini models automatically) |
 | `CLOUDINARY_CLOUD_NAME` | Cloudinary cloud name |
 | `CLOUDINARY_API_KEY` | Cloudinary API key |
 | `CLOUDINARY_API_SECRET` | Cloudinary API secret |
