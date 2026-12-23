@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import {
   env,
   getListingsCollection,
+  getMongoClient,
   getOrdersCollection,
   getPaymentsCollection,
 } from "../../config";
@@ -37,8 +38,8 @@ const createCheckoutSession = async (orderId: string, buyerId: string) => {
     );
   }
 
-  if (order.paymentStatus === "paid") {
-    throw new ApiError(409, "This order has already been paid");
+  if (order.status !== "pending" || order.paymentStatus !== "unpaid") {
+    throw new ApiError(409, "Only pending, unpaid orders can enter checkout");
   }
 
   const listingObjectId = toObjectId(String(order.listingId), "listing ID");
@@ -51,8 +52,9 @@ const createCheckoutSession = async (orderId: string, buyerId: string) => {
     throw new ApiError(404, "Associated listing no longer exists");
   }
 
-  if (listing.status === "sold") {
-    throw new ApiError(409, "This listing has already been sold");
+  if (!["approved", "active"].includes(listing.status) ||
+      listing.price !== order.amount || String(listing.sellerId) !== String(order.sellerId)) {
+    throw new ApiError(409, "Listing changed or unavailable. Review the listing before checkout.");
   }
 
   // Strictly use order amount stored in MongoDB
@@ -86,8 +88,18 @@ const createCheckoutSession = async (orderId: string, buyerId: string) => {
     },
     success_url: `${env.CLIENT_URL}/payment/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${env.CLIENT_URL}/payment/cancel?orderId=${String(order._id)}`,
-  });
+  }, { idempotencyKey: `checkout-${order._id}-${unitAmount}-${env.STRIPE_CURRENCY}` });
 
+  // Use the session ID until Stripe assigns a payment intent.
+  await getPaymentsCollection().updateOne(
+    { "gatewayResponse.sessionId": session.id },
+    { $setOnInsert: {
+      transactionId: session.id, orderId: String(order._id), amount: order.amount,
+      method: "stripe", status: "pending", createdAt: new Date(),
+      gatewayResponse: { sessionId: session.id, currency: env.STRIPE_CURRENCY },
+    } },
+    { upsert: true }
+  );
   return {
     sessionId: session.id,
     url: session.url,
@@ -109,182 +121,105 @@ const fulfillPaidSession = async (session: Stripe.Checkout.Session) => {
   const payments = getPaymentsCollection();
   const listings = getListingsCollection();
 
-  const order = await orders.findOne({ _id: orderObjectId });
-  if (!order) {
-    throw new ApiError(404, "Order referenced by payment was not found");
+  const transactionId = typeof session.payment_intent === "string"
+    ? session.payment_intent : session.payment_intent?.id;
+  if (!transactionId || session.currency !== env.STRIPE_CURRENCY ||
+      !session.amount_total || session.amount_total <= 0) {
+    throw new ApiError(400, "Invalid Stripe payment details");
   }
-
-  if (order.status === "cancelled" || order.status === "refunded") {
-    throw new ApiError(
-      400,
-      `Cannot apply payment to a ${order.status} order`
-    );
-  }
-
-  const transactionId =
-    typeof session.payment_intent === "string"
-      ? session.payment_intent
-      : session.id;
-
-  const existingByTx = await payments.findOne({ transactionId });
-  if (existingByTx) {
-    return {
-      alreadyProcessed: true,
-      payment: existingByTx,
-      order,
-    };
-  }
-
-  const existingPaidForOrder = await payments.findOne({
-    orderId: String(order._id),
-    status: "paid",
-  });
-  if (existingPaidForOrder || order.paymentStatus === "paid") {
-    return {
-      alreadyProcessed: true,
-      payment: existingPaidForOrder,
-      order,
-    };
-  }
-
-  const now = new Date();
-  const paymentIntentId =
-    typeof session.payment_intent === "string" ? session.payment_intent : null;
-
-  // Atomically claim the listing as sold before finalizing the payment
-  const listingId = String(order.listingId);
-  const claimedListing = ObjectId.isValid(listingId)
-    ? await listings.findOneAndUpdate(
-        { _id: new ObjectId(listingId), status: { $ne: "sold" } },
-        { $set: { status: "sold", updatedAt: now } },
-        { returnDocument: "after" }
-      )
-    : null;
-
-  if (!claimedListing) {
-    // Listing was already sold to someone else — refund automatically
-    let refundId: string | null = null;
-    if (paymentIntentId) {
-      const stripe = getStripe();
-      const refund = await stripe.refunds.create({
-        payment_intent: paymentIntentId,
-      });
-      refundId = refund.id;
-    }
-
-    const refundDoc: IPayment = {
-      orderId: String(order._id),
-      transactionId,
-      amount: order.amount,
-      method: "stripe",
-      status: "refunded",
-      gatewayResponse: {
-        sessionId: session.id,
-        paymentStatus: session.payment_status,
-        paymentIntent: paymentIntentId,
-        refundId,
-        reason: "listing_already_sold",
-        currency: session.currency,
-        amountTotal: session.amount_total,
-      },
-      createdAt: now,
-    };
-
-    let refundedPaymentId: ObjectId | string | undefined;
-    try {
-      const inserted = await payments.insertOne(refundDoc);
-      refundedPaymentId = inserted.insertedId;
-    } catch (error) {
-      if (!isDuplicateKeyError(error)) throw error;
-    }
-
-    const refundedOrder = await orders.findOneAndUpdate(
-      { _id: orderObjectId },
-      {
-        $set: {
-          paymentStatus: "refunded",
-          status: "refunded",
-          updatedAt: now,
-        },
-      },
-      { returnDocument: "after" }
-    );
-
-    await notificationsService.createNotification({
-      userId: String(order.buyerId),
-      type: "order_status",
-      title: "Payment Refunded",
-      message:
-        "This item was sold just before your payment completed. Your payment has been automatically refunded.",
-      link: `/dashboard/user/orders/${String(order._id)}`,
-    });
-
-    return {
-      alreadyProcessed: false,
-      refunded: true,
-      payment: { ...refundDoc, _id: refundedPaymentId },
-      order: refundedOrder ?? order,
-    };
-  }
-
-  const paymentDoc: IPayment = {
-    orderId: String(order._id),
-    transactionId,
-    amount: order.amount,
-    method: "stripe",
-    status: "paid",
+  const amount = session.amount_total / 100;
+  const payment: IPayment = {
+    orderId, transactionId, amount, method: "stripe", status: "paid",
     gatewayResponse: {
-      sessionId: session.id,
-      paymentStatus: session.payment_status,
-      paymentIntent: paymentIntentId,
-      currency: session.currency,
+      sessionId: session.id, paymentIntent: transactionId,
+      paymentStatus: session.payment_status, currency: session.currency,
       amountTotal: session.amount_total,
     },
-    createdAt: now,
+    createdAt: new Date(),
   };
 
-  let insertedId: ObjectId | string | undefined;
-  try {
-    const insertResult = await payments.insertOne(paymentDoc);
-    insertedId = insertResult.insertedId;
-  } catch (error) {
-    if (isDuplicateKeyError(error)) {
-      const existing = await payments.findOne({ transactionId });
-      return {
-        alreadyProcessed: true,
-        payment: existing,
-        order,
-      };
-    }
-    throw error;
-  }
+  // The webhook and browser can arrive together. Commit all three records
+  // together so a retried callback sees the payment before attempting a refund.
+  const result = await getMongoClient().withSession((dbSession) =>
+    dbSession.withTransaction(async () => {
+      const opts = { session: dbSession };
+      const order = await orders.findOne({ _id: orderObjectId }, opts);
+      if (!order) throw new ApiError(404, "Order referenced by payment was not found");
+      if (session.metadata?.buyerId !== String(order.buyerId) ||
+          session.metadata.listingId !== String(order.listingId) ||
+          session.metadata.sellerId !== String(order.sellerId)) {
+        throw new ApiError(400, "Stripe metadata does not match this order");
+      }
+      const existing = await payments.findOne({ transactionId }, opts);
+      if (existing) {
+        if (String(existing.orderId) !== orderId) throw new ApiError(409, "Transaction mismatch");
+        return { order, payment: existing, alreadyProcessed: true, refunded: existing.status === "refunded" };
+      }
+      const pending = order.status === "pending" && order.paymentStatus === "unpaid";
+      const matchesAmount = Math.round(order.amount * 100) === session.amount_total;
+      const now = new Date();
+      const claimed = pending && matchesAmount && await listings.findOneAndUpdate(
+        { _id: toObjectId(String(order.listingId), "listing ID"),
+          status: { $in: ["approved", "active"] }, isDeleted: { $ne: true },
+          price: order.amount },
+        { $set: { status: "sold", updatedAt: now } }, opts
+      );
+      if (!claimed) return { order, payment: null, alreadyProcessed: false, refunded: true };
 
-  const updatedOrder = await orders.findOneAndUpdate(
-    { _id: orderObjectId },
-    {
-      $set: {
-        paymentStatus: "paid",
-        status: "confirmed",
-        updatedAt: now,
-      },
-    },
-    { returnDocument: "after" }
+      const saved = await payments.findOneAndUpdate(
+        { transactionId: session.id, orderId },
+        { $set: payment },
+        { ...opts, upsert: true, returnDocument: "after" }
+      );
+      if (!saved) throw new ApiError(409, "Payment could not be recorded");
+      const updated = await orders.findOneAndUpdate(
+        { _id: orderObjectId },
+        { $set: { paymentStatus: "paid", status: "confirmed", updatedAt: now } },
+        { ...opts, returnDocument: "after" }
+      );
+      if (!updated) throw new ApiError(409, "Order changed during payment");
+      return { order: updated, payment: saved, alreadyProcessed: false, refunded: false };
+    })
   );
-
+  if (result.alreadyProcessed) return result;
+  const { order } = result;
+  const link = `/dashboard/user/orders/${orderId}`;
+  if (result.refunded) {
+    // External calls must stay outside the retryable MongoDB transaction.
+    const refund = await getStripe().refunds.create(
+      { payment_intent: transactionId }, { idempotencyKey: `unavailable-${transactionId}` }
+    );
+    const record: IPayment = {
+      ...payment, status: "refunded",
+      gatewayResponse: { ...payment.gatewayResponse, refundId: refund.id },
+    };
+    // A second charge must never overwrite an already confirmed order.
+    const updated = await orders.findOneAndUpdate(
+      { _id: orderObjectId, status: "pending", paymentStatus: "unpaid", amount },
+      { $set: { paymentStatus: "refunded", status: "refunded", updatedAt: new Date() } },
+      { returnDocument: "after" }
+    );
+    try {
+      await payments.updateOne(
+        { transactionId: session.id, orderId },
+        { $set: record },
+        { upsert: true }
+      );
+    } catch (error) {
+      if (!isDuplicateKeyError(error)) throw error;
+      return { ...result, alreadyProcessed: true, payment: await payments.findOne({ transactionId }) };
+    }
+    await notificationsService.createNotification({
+      userId: String(order.buyerId), type: "order_status", title: "Payment Refunded",
+      message: "This checkout could no longer be fulfilled. Your Stripe payment was refunded.", link,
+    });
+    return { ...result, payment: record, order: updated ?? order };
+  }
   await notificationsService.createNotification({
-    userId: String(order.buyerId),
-    type: "payment_success",
-    title: "Payment Confirmed",
-    message: `Your payment of BDT ${order.amount} for order #${String(order._id).slice(-6)} succeeded.`,
-    link: `/dashboard/user/orders/${String(order._id)}`,
+    userId: String(order.buyerId), type: "payment_success", title: "Payment Confirmed",
+    message: `Your payment of BDT ${order.amount} for order #${orderId.slice(-6)} succeeded.`, link,
   });
-
-  return {
-    alreadyProcessed: false,
-    refunded: false,
-    payment: { ...paymentDoc, _id: insertedId },
-    order: updatedOrder ?? order,
-  };
+  return result;
 };
 
 const verifyCheckoutSession = async (sessionId: string, actor: IAuthUser) => {
@@ -340,7 +275,16 @@ const handleWebhook = async (rawBody: Buffer, signature: string | undefined) => 
     throw new ApiError(400, `Stripe Webhook Error: ${message}`);
   }
 
-  if (event.type === "checkout.session.completed") {
+  if (event.type === "checkout.session.expired" ||
+      event.type === "checkout.session.async_payment_failed") {
+    const session = event.data.object;
+    await getPaymentsCollection().updateOne(
+      { transactionId: session.id, status: "pending" },
+      { $set: { status: "failed", "gatewayResponse.reason": event.type } }
+    );
+  }
+  if (event.type === "checkout.session.completed" ||
+      event.type === "checkout.session.async_payment_succeeded") {
     const session = event.data.object as Stripe.Checkout.Session;
     if (session.payment_status === "paid") {
       await fulfillPaidSession(session);

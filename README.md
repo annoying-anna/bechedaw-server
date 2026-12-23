@@ -119,6 +119,8 @@ Copy `.env.example` to `.env` and fill in your values:
 | `SEED_BUYER_EMAIL`, `SEED_BUYER_PASSWORD` | Optional buyer seed overrides |
 
 ## Local Development
+
+Stripe fulfillment requires MongoDB Atlas or a replica set with multi-document transactions. Subscribe the Stripe webhook to `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, and `checkout.session.async_payment_failed` to keep payment history current.
 ```bash
 npm install
 cp .env.example .env   # Configure MONGODB_URI, BETTER_AUTH_SECRET, etc.

@@ -281,7 +281,7 @@ describe("Bechedaw Server API (isolated unit & supertest suite)", () => {
     expect(updated.status).toBe("refunded");
     expect(updated.paymentStatus).toBe("refunded");
     expect(orderFindOneAndUpdate).toHaveBeenCalledWith(
-      { _id: orderId },
+      { _id: orderId, status: "delivered", paymentStatus: "paid" },
       { $set: expect.objectContaining({ status: "refunded", paymentStatus: "refunded" }) },
       { returnDocument: "after" }
     );

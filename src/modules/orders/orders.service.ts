@@ -113,7 +113,8 @@ const getOrderById = async (id: string, actor: IAuthUser) => {
   }
 
   const isBuyer = String(order.buyerId) === actor.id;
-  const isSeller = String(order.sellerId) === actor.id;
+  const isSeller = actor.role === "seller" && actor.sellerStatus === "approved" &&
+    String(order.sellerId) === actor.id;
   const isAdmin = actor.role === "admin";
 
   if (!isBuyer && !isSeller && !isAdmin) {
@@ -141,7 +142,8 @@ const updateOrderStatus = async (
   }
 
   const isBuyer = String(order.buyerId) === actor.id;
-  const isSeller = String(order.sellerId) === actor.id;
+  const isSeller = actor.role === "seller" && actor.sellerStatus === "approved" &&
+    String(order.sellerId) === actor.id;
   const isAdmin = actor.role === "admin";
 
   if (!isBuyer && !isSeller && !isAdmin) {
@@ -211,8 +213,8 @@ const updateOrderStatus = async (
         "Buyers can only cancel their own unpaid pending orders"
       );
     }
-    if (currentStatus === "delivered") {
-      throw new ApiError(400, "Cannot cancel an already delivered order");
+    if (currentStatus !== "pending" || order.paymentStatus !== "unpaid") {
+      throw new ApiError(400, "Only unpaid pending orders can be cancelled. Refund paid orders instead.");
     }
   } else if (nextStatus === "refunded") {
     if (!isAdmin) {
@@ -249,7 +251,7 @@ const updateOrderStatus = async (
       const stripe = getStripe();
       await stripe.refunds.create({
         payment_intent: storedPaymentIntent,
-      });
+      }, { idempotencyKey: `admin-refund-${storedPaymentIntent}` });
     }
 
     updateSet.paymentStatus = "refunded";
@@ -261,10 +263,12 @@ const updateOrderStatus = async (
   }
 
   const updated = await orders.findOneAndUpdate(
-    { _id: objectId },
+    { _id: objectId, status: currentStatus, paymentStatus: order.paymentStatus },
     { $set: updateSet },
     { returnDocument: "after" }
   );
+
+  if (!updated) throw new ApiError(409, "Order changed. Refresh before retrying.");
 
   if (nextStatus === "refunded") {
     await payments.updateMany(

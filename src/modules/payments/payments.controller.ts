@@ -37,7 +37,7 @@ const verifyPayment = catchAsync(async (req: Request, res: Response) => {
     message: result.alreadyProcessed
       ? "Payment was already verified and recorded"
       : "refunded" in result && result.refunded
-        ? "Listing was already sold; payment has been automatically refunded"
+        ? "Checkout unavailable, payment refunded"
         : "Payment verified and order confirmed",
     data: result,
   });
